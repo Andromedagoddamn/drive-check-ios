@@ -1,0 +1,158 @@
+import SwiftUI
+import UniformTypeIdentifiers
+import UIKit
+
+@main
+struct DriveCheckApp: App {
+    @StateObject private var model = Model()
+    var body: some Scene {
+        WindowGroup { Dashboard(m: model).preferredColorScheme(.dark) }
+    }
+}
+
+func volume(_ n: Int) -> String {
+    n >= 1024*mib ? String(format: "%.2f ГиБ", Double(n)/Double(1024*mib)) :
+    String(format: "%.1f МиБ", Double(n)/Double(mib))
+}
+
+extension Report {
+    @MainActor func copyToPasteboard() {
+        copy { UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: $0]], options: [.localOnly: true]) }
+    }
+}
+
+struct CopyLog: View {
+    let report: Report
+    @State private var copied = false
+    var body: some View {
+        Button {
+            report.copyToPasteboard()
+            copied = true
+        } label: {
+            Label(copied ? "Лог скопирован" : "Скопировать лог", systemImage: copied ? "checkmark" : "doc.on.doc")
+        }
+    }
+}
+
+struct Dashboard: View {
+    @ObservedObject var m: Model
+    @State private var picker = false, help = false, history = false, confirm = false
+    private let accent = Color(red: 0.62, green: 0.92, blue: 0.95)
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if let r = m.report { result(r) }
+                    else if let url = m.selection {
+                        Label(url.lastPathComponent, systemImage: "externaldrive").font(.title2.bold())
+                        Text("Свободно \(volume(m.free))").foregroundStyle(.secondary)
+                        Picker("Режим", selection: $m.full) {
+                            Text("Быстрый").tag(false)
+                            Text("Полный").tag(true)
+                        }.pickerStyle(.segmented)
+                        Text("Будет записано \(m.target / mib) МиБ").font(.headline)
+                        Text(m.target == 0 ? "Недостаточно места с учётом запаса 64 МиБ." : m.full ? "Оставим минимум 64 МиБ. Используйте пустой диск без важных файлов. Поддельный накопитель может повредить уже записанные данные." : "Проверим запись и чтение 256 МиБ. Тест не подтверждает полную ёмкость.")
+                        Button("Выбрать другую папку") { picker = true }
+                    } else {
+                        Image(systemName: "sdcard").font(.largeTitle).foregroundStyle(accent)
+                        Text("Проверить карту или диск").font(.title2.bold())
+                        Text("Подключите накопитель по USB‑C. В «Файлах» откройте «Обзор» и выберите папку на внешнем диске.").foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading).padding(22)
+                .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 24))
+                .padding().frame(maxWidth: 620).frame(maxWidth: .infinity)
+            }
+            .navigationTitle("DriveCheck")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Журнал", systemImage: "clock.arrow.circlepath") { history = true }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Помощь", systemImage: "questionmark.circle") { help = true }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                VStack {
+                    if let r = m.report {
+                        if r.phase == .waiting {
+                            Button("Выбрать диск для чтения") { picker = true }
+                            Button("Стоп", role: .destructive) { m.stop() }
+                        } else if r.phase.running {
+                            Button(m.stopping ? "Остановка…" : "Стоп", role: .destructive) { m.stop() }.disabled(m.stopping)
+                        } else { Button("Новая проверка") { m.reset() } }
+                    } else if m.selection != nil {
+                        Button("Начать проверку") { if m.full { confirm = true } else { m.start() } }.disabled(m.target == 0)
+                    } else { Button("Выбрать накопитель") { picker = true } }
+                }.buttonStyle(DriveButton()).frame(maxWidth: 620).padding()
+            }
+            .fileImporter(isPresented: $picker, allowedContentTypes: [.folder]) { result in
+                switch result {
+                case .success(let url): m.select(url)
+                case .failure(let e): m.issue = "Не удалось открыть папку. Код \((e as NSError).code)"
+                }
+            }
+            .alert("Диск пустой?", isPresented: $confirm) {
+                Button("Отмена", role: .cancel) {}
+                Button("Записать \(m.target / mib) МиБ", role: .destructive) { m.start() }
+            } message: { Text("Поддельный накопитель может повредить существующие данные. Используйте только пустой диск без важных файлов.") }
+            .alert("DriveCheck", isPresented: Binding(get: { m.issue != nil }, set: { if !$0 { m.issue = nil } })) {
+                Button("OK") { m.issue = nil }
+            } message: { Text(m.issue ?? "") }
+            .sheet(isPresented: $history) {
+                NavigationStack {
+                    List(m.history, id: \.folder) { r in
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(r.log).font(.footnote.monospaced())
+                            CopyLog(report: r)
+                        }
+                    }.navigationTitle("Журнал").toolbar { Button("Готово") { history = false } }
+                }
+            }
+            .sheet(isPresented: $help) {
+                NavigationStack {
+                    List {
+                        Text("Если диска нет в «Обзоре», проверьте кабель, питание и доступ в приложении «Файлы». Выбирайте сам накопитель или папку на нём, без облачных хранилищ.")
+                        Text("Во время теста держите DriveCheck открытым. Скорость включает обработку данных. Полный тест проверяет только записанную область.")
+                        Text("Файлы остаются на диске. После проверки удалите только указанную тестовую папку через «Файлы».")
+                    }.navigationTitle("Как проверить диск").toolbar { Button("Готово") { help = false } }
+                }.presentationDetents([.medium, .large])
+            }
+        }.tint(accent)
+    }
+
+    @ViewBuilder func result(_ r: Report) -> some View {
+        Text(r.phase.rawValue).font(.title2.bold())
+        if r.phase.running {
+            let writing = r.phase == .writing
+            let count = writing ? r.written : r.read
+            let rate = writing ? r.writeRate : r.readRate
+            ProgressView(value: Double(count), total: Double(r.target))
+            Text("\(volume(count)) из \(volume(r.target)) · \(count * 100 / r.target)%")
+            Text(rate > 0 ? "До конца этапа ≈ \(Duration.seconds(Double(r.target-count)/rate).formatted(.time(pattern: .hourMinuteSecond)))" : "Оцениваем время…")
+            Text("Оставьте приложение открытым.").foregroundStyle(.secondary)
+        }
+        if r.phase == .waiting {
+            Text("Запись завершена. Безопасно извлеките диск в «Файлах», подключите снова и выберите ту же папку. Так мы перечитаем данные после переподключения.")
+        }
+        LabeledContent("Записано", value: volume(r.written))
+        LabeledContent("Прочитано", value: volume(r.read))
+        LabeledContent("Проверено", value: volume(r.verified)).bold()
+        LabeledContent("Запись", value: speed(r.writeRate))
+        LabeledContent("Чтение", value: speed(r.readRate))
+        if !r.full { Text("Быстрый тест не подтверждает полную ёмкость.") }
+        if !r.phase.running {
+            if r.phase == .damaged { Text("Данные не совпали с записанными. Причина может быть в носителе или подключении.") }
+            if r.full && r.phase == .passed { Text("Подтверждена только проверенная область диска.") }
+            Text("Тестовая папка остаётся на диске\n\(r.folder)").font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+            CopyLog(report: r)
+        }
+    }
+}
+struct DriveButton: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.headline).frame(maxWidth: .infinity).padding()
+            .foregroundStyle(.black).background(configuration.role == .destructive ? Color.red : Color(red: 0.62, green: 0.92, blue: 0.95), in: Capsule())
+            .opacity(configuration.isPressed ? 0.6 : 1)
+    }
+}

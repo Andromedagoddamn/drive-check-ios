@@ -1,0 +1,31 @@
+import XCTest
+import UIKit
+@testable import DriveCheck
+
+final class SimulatorTests: XCTestCase {
+    @MainActor func testPasteboard() throws {
+        for phase in [Phase.passed, .damaged, .disconnected, .cancelled] {
+            var report = Report(device: "sim", full: false, target: 256*mib)
+            report.mark(phase)
+            let saved = try JSONDecoder().decode(Report.self, from: JSONEncoder().encode(report))
+            saved.copyToPasteboard()
+            XCTAssertEqual(UIPasteboard.general.string, report.log)
+        }
+    }
+    func testReadback() throws {
+        let root = FileManager.default.temporaryDirectory
+        let engine = Engine(stopped: { false }, update: { _ in })
+        let report = engine.run(Report(device: "sim", full: true, target: 2*mib), root: root)
+        XCTAssertEqual(report.phase, .waiting)
+        let dir = root.appending(path: report.folder)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        XCTAssertEqual(engine.run(report, root: root, verify: true).phase, .passed)
+        let file = try FileHandle(forWritingTo: dir.appending(path: "block-0.bin"))
+        try file.write(contentsOf: Data(repeating: 0, count: 128))
+        try file.close()
+        XCTAssertEqual(engine.run(report, root: root, verify: true).phase, .damaged)
+        var unplug = engine
+        unplug.checkIO = { throw DiskError(ENODEV) }
+        XCTAssertEqual(unplug.run(report, root: root, verify: true).phase, .disconnected)
+    }
+}

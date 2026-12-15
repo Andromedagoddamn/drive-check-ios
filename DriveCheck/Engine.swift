@@ -1,0 +1,164 @@
+import Foundation
+#if os(Linux)
+import Glibc
+#else
+import Darwin
+#endif
+
+let mib = 1 << 20
+enum Phase: String, Codable {
+    case writing = "Запись", waiting = "Переподключение", reading = "Чтение"
+    case passed = "Проверка пройдена", damaged = "Данные повреждены"
+    case disconnected = "Связь с диском потеряна", space = "Не хватает места"
+    case cancelled = "Тест остановлен", failed = "Ошибка доступа или ввода-вывода"
+    case interrupted = "Приложение было закрыто"
+    var running: Bool { self == .writing || self == .reading }
+}
+
+struct Report: Codable {
+    var device: String
+    var full: Bool
+    var target: Int
+    var folder = "DriveCheck-" + UUID().uuidString
+    var seed = UInt64.random(in: .min ... .max)
+    var phase = Phase.writing
+    var written = 0, read = 0, verified = 0
+    var writeTime = 0.0, readTime = 0.0
+    var events = [String]()
+    var writeRate: Double { Double(written) / max(writeTime, 0.001) }
+    var readRate: Double { Double(read) / max(readTime, 0.001) }
+    mutating func mark(_ next: Phase, _ reason: String = "") {
+        phase = next
+        events.append("\(ISO8601DateFormatter().string(from: Date())) \(next.rawValue) \(reason)")
+    }
+    var log: String {
+        """
+        DriveCheck \(device)
+        \(full ? "Полный" : "Быстрый") · план \(target) байт
+        \(events.joined(separator: "\n"))
+        Записано \(written) · прочитано \(read) · проверено \(verified) байт
+        Запись \(speed(writeRate)) · чтение \(speed(readRate))
+        """
+    }
+    func copy(to sink: (String) -> Void) { sink(log) }
+    static func plan(free: Int, full: Bool) -> Int {
+        let available = max(0, free - 64 * mib)
+        return full ? available / mib * mib : (available >= 256 * mib ? 256 * mib : 0)
+    }
+}
+func speed(_ bytes: Double) -> String { String(format: "%.1f МиБ/с", bytes / Double(mib)) }
+
+struct DiskError: Error {
+    let code: Int32
+    init(_ code: Int32 = errno) { self.code = code }
+    var phase: Phase {
+        switch code {
+        case ENOSPC, EDQUOT: return .space
+        case ENODEV, ENXIO, ESTALE, ENOTCONN: return .disconnected
+        case ECANCELED: return .cancelled
+        default: return .failed
+        }
+    }
+    var message: String { "POSIX \(code) \(String(cString: strerror(code)))" }
+}
+
+// SplitMix64 finalizer is bijective. Each word depends on its absolute
+// position across all files, so wrapping onto an earlier block is visible.
+private func pattern(_ buffer: UnsafeMutableRawBufferPointer, seed: UInt64, offset: Int) {
+    let words = buffer.bindMemory(to: UInt64.self)
+    var x = seed &+ UInt64(offset / 8) &* 0x9e3779b97f4a7c15
+    for i in words.indices {
+        x &+= 0x9e3779b97f4a7c15
+        var z = (x ^ (x >> 30)) &* 0xbf58476d1ce4e5b9
+        z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+        words[i] = (z ^ (z >> 31)).littleEndian
+    }
+}
+
+struct Engine {
+    var chunk = 256 * mib
+    var stopped: () -> Bool
+    var update: (Report) -> Void
+    var checkIO: () throws -> Void = {}
+
+    func run(_ initial: Report, root: URL, verify: Bool = false) -> Report {
+        var r = initial
+        var start = ProcessInfo.processInfo.systemUptime
+        func tick() {
+            let time = ProcessInfo.processInfo.systemUptime - start
+            if r.phase == .writing { r.writeTime = time }
+            if r.phase == .reading { r.readTime = time }
+        }
+        let expected = UnsafeMutableRawBufferPointer.allocate(byteCount: mib, alignment: 16)
+        let actual = UnsafeMutableRawBufferPointer.allocate(byteCount: mib, alignment: 16)
+        defer { expected.deallocate(); actual.deallocate() }
+        do {
+            let parent = root.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | O_DIRECTORY) }
+            guard parent >= 0 else { throw DiskError() }
+            defer { close(parent) }
+            if !verify && mkdirat(parent, r.folder, 0o700) != 0 { throw DiskError() }
+            let dir = openat(parent, r.folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            guard dir >= 0 else { throw DiskError() }
+            defer { close(dir) }
+            for writing in (verify ? [false] : [true, false]) {
+                start = ProcessInfo.processInfo.systemUptime
+                r.mark(writing ? .writing : .reading)
+                update(r)
+                var last = start
+                for base in stride(from: 0, to: r.target, by: chunk) {
+                    if stopped() { throw DiskError(ECANCELED) }
+                    let name = "block-\(base / chunk).bin"
+                    let flags = O_NOFOLLOW | (writing ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY | O_NONBLOCK)
+                    var fd = openat(dir, name, flags, mode_t(0o600))
+                    guard fd >= 0 else { throw DiskError() }
+                    defer { if fd >= 0 { close(fd) } }
+                    #if !os(Linux)
+                    _ = fcntl(fd, F_NOCACHE, 1)
+                    #endif
+                    for pos in stride(from: base, to: min(base + chunk, r.target), by: mib) {
+                        if stopped() { throw DiskError(ECANCELED) }
+                        try checkIO()
+                        pattern(expected, seed: r.seed, offset: pos)
+                        var done = 0
+                        while done < mib {
+                            let n = writing ? write(fd, expected.baseAddress! + done, mib - done)
+                                            : read(fd, actual.baseAddress! + done, mib - done)
+                            if n < 0 && errno == EINTR { continue }
+                            if n < 0 { throw DiskError() }
+                            if n == 0 {
+                                if writing { throw DiskError(EIO) }
+                                tick()
+                                r.mark(.damaged, "EOF @ \(pos + done)")
+                                return r
+                            }
+                            done += n
+                            if writing { r.written += n } else { r.read += n }
+                        }
+                        if !writing {
+                            if memcmp(expected.baseAddress!, actual.baseAddress!, mib) == 0 {
+                                r.verified += mib
+                            } else if r.read - r.verified == mib {
+                                r.mark(.reading, "Несовпадение блока @ \(pos)")
+                            }
+                        }
+                        let now = ProcessInfo.processInfo.systemUptime
+                        if now - last >= 0.2 { tick(); update(r); last = now }
+                    }
+                    if writing && fsync(fd) != 0 { throw DiskError() }
+                    let result = close(fd)
+                    fd = -1
+                    if result != 0 { throw DiskError() }
+                }
+                tick()
+                if stopped() { throw DiskError(ECANCELED) }
+                if writing && r.full { r.mark(.waiting); return r }
+            }
+            r.mark(r.verified == r.target ? .passed : .damaged)
+        } catch let e as DiskError {
+            tick()
+            let gone = root.withUnsafeFileSystemRepresentation { access($0!, F_OK) != 0 && errno == ENOENT }
+            r.mark(gone && e.phase == .failed ? .disconnected : e.phase, e.message)
+        } catch { r.mark(.failed) }
+        return r
+    }
+}
