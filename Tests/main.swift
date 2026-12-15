@@ -92,3 +92,12 @@ guarded.stopped = { cancel }
 guarded.checkIO = { cancel = true }
 let cancelled = guarded.run(input(), root: root)
 precondition(cancelled.phase == .cancelled && cancelled.written == 0)
+
+let directURL = root.appendingPathComponent("IMG_0001.BIN")
+var direct = input(false)
+direct.target = 2 * mib
+let directResult = truncated.run(direct, root: directURL, singleFile: true)
+precondition(directResult.phase == .passed && directResult.verified == direct.target)
+precondition(directResult.directFile?.hasSuffix("IMG_0001.BIN") == true)
+let collision = truncated.run(direct, root: directURL, singleFile: true)
+precondition(collision.phase == .failed && collision.written == 0)

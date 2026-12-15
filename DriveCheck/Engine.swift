@@ -24,6 +24,7 @@ struct Report: Codable {
     var phase = Phase.writing
     var written = 0, read = 0, verified = 0
     var writeTime = 0.0, readTime = 0.0
+    var directFile: String?
     var mismatches: Int?
     var cacheUnavailable: Bool?
     var events = [String]()
@@ -85,7 +86,7 @@ struct Engine {
     var validateDirectory: (Int32, Int) throws -> Void = { _, _ in }
     var checkIO: () throws -> Void = {}
 
-    func run(_ initial: Report, root: URL, verify: Bool = false) -> Report {
+    func run(_ initial: Report, root: URL, verify: Bool = false, singleFile: Bool = false) -> Report {
         var r = initial
         guard r.target > 0, r.target % mib == 0, chunk > 0, chunk % mib == 0,
               r.target <= Int.max - chunk, r.folder.hasPrefix("DriveCheck-"),
@@ -105,15 +106,21 @@ struct Engine {
         let actual = UnsafeMutableRawBufferPointer.allocate(byteCount: mib, alignment: 16)
         defer { expected.deallocate(); actual.deallocate() }
         do {
-            let parent = root.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) }
-            guard parent >= 0 else { throw DiskError() }
-            defer { close(parent) }
+            var dir: Int32 = -1
+            defer { if dir >= 0 { close(dir) } }
             if stopped() { throw DiskError(ECANCELED) }
-            try validateDirectory(parent, verify ? 0 : r.target)
-            if !verify && mkdirat(parent, r.folder, 0o700) != 0 { throw DiskError() }
-            let dir = openat(parent, r.folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
-            guard dir >= 0 else { throw DiskError() }
-            defer { close(dir) }
+            if singleFile {
+                guard !verify, !r.full, r.target <= chunk else { throw DiskError(EINVAL) }
+                r.directFile = root.pathComponents.suffix(3).joined(separator: "/")
+            } else {
+                let parent = root.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) }
+                guard parent >= 0 else { throw DiskError() }
+                defer { close(parent) }
+                try validateDirectory(parent, verify ? 0 : r.target)
+                if !verify && mkdirat(parent, r.folder, 0o700) != 0 { throw DiskError() }
+                dir = openat(parent, r.folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+                guard dir >= 0 else { throw DiskError() }
+            }
             for writing in (verify ? [false] : [true, false]) {
                 start = ProcessInfo.processInfo.systemUptime
                 r.mark(writing ? .writing : .reading)
@@ -121,17 +128,20 @@ struct Engine {
                 var last = start
                 for base in stride(from: 0, to: r.target, by: chunk) {
                     if stopped() { throw DiskError(ECANCELED) }
-                    if writing { try validateDirectory(dir, r.target - base) }
+                    if writing && !singleFile { try validateDirectory(dir, r.target - base) }
                     let name = "block-\(base / chunk).bin"
                     let flags = O_NOFOLLOW | (writing ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY | O_NONBLOCK)
-                    var fd = openat(dir, name, flags, mode_t(0o600))
+                    var fd = singleFile
+                        ? root.withUnsafeFileSystemRepresentation { open($0!, flags, mode_t(0o600)) }
+                        : openat(dir, name, flags, mode_t(0o600))
                     guard fd >= 0 else { throw DiskError() }
                     defer { if fd >= 0 { close(fd) } }
+                    if singleFile && writing { try validateDirectory(fd, r.target) }
                     #if !os(Linux)
                     if fcntl(fd, F_NOCACHE, 1) == -1 && r.cacheUnavailable != true {
                         r.cacheUnavailable = true
                         r.mark(r.phase, "Кэш не отключён, POSIX \(errno). Скорость может быть завышена.")
-                        if !writing && !verify {
+                        if !writing && !verify && !singleFile {
                             r.read = 0
                             r.verified = 0
                             r.readTime = 0
@@ -189,7 +199,7 @@ struct Engine {
                 }
                 tick()
                 if stopped() { throw DiskError(ECANCELED) }
-                if writing && (r.full || r.cacheUnavailable == true) { r.mark(.waiting); return r }
+                if writing && !singleFile && (r.full || r.cacheUnavailable == true) { r.mark(.waiting); return r }
             }
             r.mark(r.verified == r.target ? .passed : .damaged)
         } catch let e as DiskError {

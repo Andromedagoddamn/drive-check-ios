@@ -58,10 +58,15 @@ struct Dashboard: View {
                         Text("Будет записано \(m.target / mib) МиБ").font(.headline)
                         Text(m.target == 0 ? "Недостаточно места с учётом запаса 64 МиБ." : m.full ? "Оставим минимум 64 МиБ. Используйте пустой диск без важных файлов. Поддельный накопитель может повредить уже записанные данные." : "Проверим запись и чтение 256 МиБ. Тест не подтверждает полную ёмкость.")
                         Button("Выбрать другую папку") { picker = true }
+                    } else if let disk = m.current {
+                        Label(disk.name, systemImage: "externaldrive").font(.title2.bold())
+                        if disk.free >= 0 { Text("Свободно \(volume(disk.free))") }
+                        Text(m.target > 0 ? "Быстрая проверка · 256 МиБ. Тестовый файл останется в DCIM." : "Для проверки нужно 320 МиБ доступного места. Проверьте доступ к диску.")
+                        Button("Выбрать папку для полного теста") { picker = true }
                     } else {
                         Image(systemName: "sdcard").font(.largeTitle).foregroundStyle(accent)
                         Text("Проверить карту или диск").font(.title2.bold())
-                        Text("Листайте диски внизу. Нажмите «+», откройте диск в «Обзоре» и подтвердите папку кнопкой «Открыть».").foregroundStyle(.secondary)
+                        Text("Подключите накопитель или выберите папку кнопкой слева внизу.").foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(22)
@@ -93,15 +98,22 @@ struct Dashboard: View {
                 }.buttonStyle(DriveButton()).frame(maxWidth: 620).padding()
             }
             .task {
+                m.observeDisks()
+                for _ in 0..<10 {
+                    if !m.drives.isEmpty || m.report != nil { break }
+                    await m.refresh()
+                    do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                }
+                m.searching = false
                 while !Task.isCancelled {
                     if !confirm && !picker { await m.refresh() }
                     do { try await Task.sleep(for: .seconds(3)) } catch { return }
                 }
             }
-            .fileImporter(isPresented: $picker, allowedContentTypes: [.folder]) { result in
-                switch result {
-                case .success(let url): m.select(url)
-                case .failure(let e): m.issue = "Не удалось открыть папку. Код \((e as NSError).code)"
+            .sheet(isPresented: $picker) {
+                FolderPicker { url in
+                    picker = false
+                    if let url { m.select(url) }
                 }
             }
             .alert("Диск пустой?", isPresented: $confirm) {
@@ -165,7 +177,11 @@ struct Dashboard: View {
             }
             if r.phase == .damaged { Text("Данные не совпали с записанными. Причина может быть в носителе или подключении.") }
             if r.full && r.phase == .passed { Text("Подтверждена только проверенная область диска.") }
-            Text("Тестовая папка остаётся на диске\n\(r.folder)").font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
+            if let file = r.directFile {
+                Text("Тестовый файл: \(file)").font(.footnote).textSelection(.enabled)
+            } else if r.written > 0 {
+                Text("Тестовая папка: \(r.folder)").font(.footnote).textSelection(.enabled)
+            }
             CopyLog(report: r)
         }
     }

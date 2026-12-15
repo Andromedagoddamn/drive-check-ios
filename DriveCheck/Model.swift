@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 
 final class StopFlag: @unchecked Sendable {
     private let lock = NSLock()
@@ -20,7 +21,9 @@ final class Model: ObservableObject {
     @Published var drives = [DriveChoice]()
     @Published var currentID = "" { didSet { if oldValue != currentID { full = false } } }
     @Published var selecting = false
-    private var current: DriveChoice? { drives.first { $0.id == currentID } }
+    @Published var searching = true
+    private var observation: NSKeyValueObservation?
+    var current: DriveChoice? { drives.first { $0.id == currentID } }
     var selection: URL? { current?.url }
     var volumeName: String { current?.name ?? "" }
     var free: Int { current?.free ?? 0 }
@@ -28,12 +31,21 @@ final class Model: ObservableObject {
     private var folders = [URL]()
     private var revision = 0
 
+    func observeDisks() {
+        guard observation == nil, AVExternalStorageDeviceDiscoverySession.isSupported else { return }
+        observation = AVExternalStorageDeviceDiscoverySession.shared?.observe(\.externalStorageDevices, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in await self?.refresh() }
+        }
+    }
+
     func refresh() async {
         guard report == nil, !selecting else { return }
+        revision += 1
         let version = revision
         let urls = folders
         let list = await Task.detached(priority: .utility) { DriveChoice.scan(urls) }.value
         guard version == revision, report == nil, !selecting else { return }
+        if !list.isEmpty { searching = false }
         drives = list
         if !list.contains(where: { $0.id == currentID }) { currentID = list.first?.id ?? "" }
     }
@@ -119,7 +131,30 @@ final class Model: ObservableObject {
             issue = "Выбранный диск изменился. Проверьте его и нажмите «Старт» ещё раз."
             return
         }
-        guard report == nil, !selecting, let url = selection, target > 0 else { return }
+        guard report == nil, !selecting, target > 0 else { return }
+        if let storage = confirmedDrive.storage {
+            guard storage.isConnected, !full else { issue = "Подключите диск заново."; return }
+            selecting = true
+            AVExternalStorageDevice.requestAccess { granted in
+                DispatchQueue.main.async {
+                    self.selecting = false
+                    guard granted else {
+                        self.issue = "Разрешите доступ к внешним накопителям в настройках или выберите папку вручную."
+                        return
+                    }
+                    guard storage.isConnected, self.current?.storage === storage else {
+                        self.issue = "Диск отключён. Выберите его заново."
+                        return
+                    }
+                    self.begin(storage: storage)
+                }
+            }
+        } else if selection != nil {
+            begin(storage: nil)
+        }
+    }
+
+    private func begin(storage: AVExternalStorageDevice?) {
         var system = utsname()
         uname(&system)
         let model = withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
@@ -129,7 +164,19 @@ final class Model: ObservableObject {
         let device = "\(version) (\(build)) · \(model) · \(ProcessInfo.processInfo.operatingSystemVersionString)"
         let r = Report(device: device, full: full, target: target)
         history.insert(r, at: 0)
-        launch(r, url, verify: false)
+        if let storage {
+            let token = StopFlag()
+            flag = token
+            receive(r)
+            DispatchQueue.global(qos: .userInitiated).async {
+                let result = directRun(r, storage: storage, token: token) { value in
+                    DispatchQueue.main.async { self.receive(value) }
+                }
+                DispatchQueue.main.async { self.receive(result) }
+            }
+        } else if let url = selection {
+            launch(r, url, verify: false)
+        }
     }
     private func launch(_ input: Report, _ url: URL, verify: Bool) {
         var next = input
