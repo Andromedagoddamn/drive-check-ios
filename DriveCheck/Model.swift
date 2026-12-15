@@ -17,11 +17,26 @@ final class StopFlag: @unchecked Sendable {
 @MainActor
 final class Model: ObservableObject {
     @Published var report: Report?
-    @Published var selection: URL?
-    @Published var volumeName = ""
+    @Published var drives = [DriveChoice]()
+    @Published var currentID = "" { didSet { if oldValue != currentID { full = false } } }
     @Published var selecting = false
-    private var deviceID: dev_t?
-    @Published var free = 0
+    private var current: DriveChoice? { drives.first { $0.id == currentID } }
+    var selection: URL? { current?.url }
+    var volumeName: String { current?.name ?? "" }
+    var free: Int { current?.free ?? 0 }
+    private var deviceID: dev_t? { current?.device }
+    private var folders = [URL]()
+    private var revision = 0
+
+    func refresh() async {
+        guard report == nil, !selecting else { return }
+        let version = revision
+        let urls = folders
+        let list = await Task.detached(priority: .utility) { DriveChoice.scan(urls) }.value
+        guard version == revision, report == nil, !selecting else { return }
+        drives = list
+        if !list.contains(where: { $0.id == currentID }) { currentID = list.first?.id ?? "" }
+    }
     @Published var full = false
     @Published var issue: String?
     @Published var history = [Report]()
@@ -61,16 +76,17 @@ final class Model: ObservableObject {
     func select(_ url: URL) {
         guard !selecting, report?.phase.running != true else { return }
         let waiting = report?.phase == .waiting ? report : nil
-        if waiting == nil { selection = nil; free = 0; deviceID = nil }
-        guard url.startAccessingSecurityScopedResource() else { issue = "Нет доступа к папке."; return }
+        revision += 1
+        let scoped = url.startAccessingSecurityScopedResource()
         selecting = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let volume = try? ExternalVolume(url, writing: waiting == nil)
+            let probe = Result { try ExternalVolume(url, writing: waiting == nil) }
             let found = waiting.map { FileManager.default.fileExists(atPath: url.appending(path: $0.folder).path) } ?? true
             DispatchQueue.main.async {
-                defer { url.stopAccessingSecurityScopedResource(); self.selecting = false }
-                guard let volume else {
-                    self.issue = "Не удалось подтвердить внешний локальный диск. Проверьте расположение и доступ."
+                defer { if scoped { url.stopAccessingSecurityScopedResource() }; self.selecting = false }
+                let volume: ExternalVolume
+                do { volume = try probe.get() } catch {
+                    self.issue = error.localizedDescription
                     return
                 }
                 if let waiting {
@@ -78,15 +94,31 @@ final class Model: ObservableObject {
                     guard found else { self.issue = "Выберите исходную папку на диске."; return }
                     self.launch(waiting, url, verify: true)
                 } else {
-                    self.selection = url
-                    self.deviceID = volume.device
-                    self.volumeName = volume.name
-                    self.free = volume.free
+                    self.folders.removeAll { $0.path == url.path }
+                    self.folders.insert(url, at: 0)
+                    let id = volume.uuid ?? url.path
+                    self.drives.removeAll { $0.id == id || $0.device == volume.device }
+                    self.drives.insert(DriveChoice(id: id, name: volume.name, free: volume.free,
+                                                   url: url, device: volume.device), at: 0)
+                    self.currentID = id
+                    self.full = false
                 }
             }
         }
     }
+    private var confirmedDrive: DriveChoice?
+    func prepareStart() {
+        revision += 1
+        confirmedDrive = current
+    }
+
     func start() {
+        defer { confirmedDrive = nil }
+        guard let confirmedDrive, confirmedDrive.id == currentID,
+              confirmedDrive.url == selection, confirmedDrive.device == deviceID else {
+            issue = "Выбранный диск изменился. Проверьте его и нажмите «Старт» ещё раз."
+            return
+        }
         guard report == nil, !selecting, let url = selection, target > 0 else { return }
         var system = utsname()
         uname(&system)
@@ -101,11 +133,7 @@ final class Model: ObservableObject {
     }
     private func launch(_ input: Report, _ url: URL, verify: Bool) {
         var next = input
-        guard url.startAccessingSecurityScopedResource() else {
-            next.mark(.failed, "startAccessingSecurityScopedResource = false")
-            receive(next)
-            return
-        }
+        let scoped = url.startAccessingSecurityScopedResource()
         next.phase = verify ? .reading : .writing
         receive(next)
         let initial = next
@@ -116,7 +144,7 @@ final class Model: ObservableObject {
             let result = coordinatedRun(initial, url: url, verify: verify, device: device, token: token) { value in
                 DispatchQueue.main.async { self.receive(value) }
             }
-            url.stopAccessingSecurityScopedResource()
+            if scoped { url.stopAccessingSecurityScopedResource() }
             DispatchQueue.main.async { self.receive(result) }
         }
     }
@@ -126,5 +154,5 @@ final class Model: ObservableObject {
             receive(r)
         } else { stopping = true; flag.stop() }
     }
-    func reset() { selection = nil; report = nil; full = false }
+    func reset() { report = nil; full = false }
 }

@@ -29,3 +29,27 @@ final class SimulatorTests: XCTestCase {
         XCTAssertEqual(unplug.run(report, root: root, verify: true).phase, .disconnected)
     }
 }
+
+extension SimulatorTests {
+    func testInternalFolderIsRejected() {
+        XCTAssertThrowsError(try ExternalVolume(FileManager.default.temporaryDirectory, writing: true)) {
+            XCTAssertEqual($0 as? ExternalVolume.Problem, .internalDisk)
+        }
+    }
+
+    @MainActor func testSwitchingDrivesInvalidatesConfirmation() {
+        let model = Model()
+        model.reset()
+        model.drives = ["A", "B"].map {
+            DriveChoice(id: $0, name: $0, free: 500 * mib, url: nil, device: nil)
+        }
+        model.currentID = "A"
+        model.full = true
+        model.prepareStart()
+        model.currentID = "B"
+        model.start()
+        XCTAssertFalse(model.full)
+        XCTAssertNotNil(model.issue)
+        XCTAssertNil(model.report)
+    }
+}

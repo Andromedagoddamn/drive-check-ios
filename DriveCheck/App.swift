@@ -60,7 +60,7 @@ struct Dashboard: View {
                     } else {
                         Image(systemName: "sdcard").font(.largeTitle).foregroundStyle(accent)
                         Text("Проверить карту или диск").font(.title2.bold())
-                        Text("Подключите накопитель по USB‑C. В «Файлах» откройте «Обзор» и выберите папку на внешнем диске.").foregroundStyle(.secondary)
+                        Text("Листайте диски внизу. Нажмите «+», откройте диск в «Обзоре» и подтвердите папку кнопкой «Открыть».").foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(22)
@@ -86,10 +86,16 @@ struct Dashboard: View {
                         } else if r.phase.running {
                             Button(m.stopping ? "Остановка…" : "Стоп", role: .destructive) { m.stop() }.disabled(m.stopping)
                         } else { Button("Новая проверка") { m.reset() } }
-                    } else if m.selection != nil {
-                        Button("Начать проверку") { confirm = true }.disabled(m.target == 0)
-                    } else { Button("Выбрать накопитель") { picker = true } }
+                    } else {
+                        DriveBar(model: m, picker: $picker, confirm: $confirm)
+                    }
                 }.buttonStyle(DriveButton()).frame(maxWidth: 620).padding()
+            }
+            .task {
+                while !Task.isCancelled {
+                    if !confirm && !picker { await m.refresh() }
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                }
             }
             .fileImporter(isPresented: $picker, allowedContentTypes: [.folder]) { result in
                 switch result {
