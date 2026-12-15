@@ -36,6 +36,7 @@ struct CopyLog: View {
 
 struct Dashboard: View {
     @ObservedObject var m: Model
+    private let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
     @State private var picker = false
     @State private var help = false
     @State private var history = false
@@ -67,7 +68,7 @@ struct Dashboard: View {
                 .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 24))
                 .padding().frame(maxWidth: 620).frame(maxWidth: .infinity)
             }
-            .navigationTitle("DriveCheck")
+            .navigationTitle("DriveCheck · \(buildNumber)")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Журнал", systemImage: "clock.arrow.circlepath") { history = true }
