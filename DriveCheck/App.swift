@@ -48,6 +48,7 @@ struct Dashboard: View {
                     if let r = m.report { result(r) }
                     else if let url = m.selection {
                         Label(url.lastPathComponent, systemImage: "externaldrive").font(.title2.bold())
+                        Text("Том: \(m.volumeName)")
                         Text("Свободно \(volume(m.free))").foregroundStyle(.secondary)
                         Picker("Режим", selection: $m.full) {
                             Text("Быстрый").tag(false)
@@ -77,7 +78,8 @@ struct Dashboard: View {
             }
             .safeAreaInset(edge: .bottom) {
                 VStack {
-                    if let r = m.report {
+                    if m.selecting { ProgressView("Проверяем расположение…") }
+                    else if let r = m.report {
                         if r.phase == .waiting {
                             Button("Выбрать диск для чтения") { picker = true }
                             Button("Стоп", role: .destructive) { m.stop() }
@@ -85,7 +87,7 @@ struct Dashboard: View {
                             Button(m.stopping ? "Остановка…" : "Стоп", role: .destructive) { m.stop() }.disabled(m.stopping)
                         } else { Button("Новая проверка") { m.reset() } }
                     } else if m.selection != nil {
-                        Button("Начать проверку") { if m.full { confirm = true } else { m.start() } }.disabled(m.target == 0)
+                        Button("Начать проверку") { confirm = true }.disabled(m.target == 0)
                     } else { Button("Выбрать накопитель") { picker = true } }
                 }.buttonStyle(DriveButton()).frame(maxWidth: 620).padding()
             }
@@ -98,7 +100,7 @@ struct Dashboard: View {
             .alert("Диск пустой?", isPresented: $confirm) {
                 Button("Отмена", role: .cancel) {}
                 Button("Начать запись", role: .destructive) { m.start() }
-            } message: { Text("Поддельный накопитель может повредить существующие данные. Используйте только пустой диск без важных файлов.") }
+            } message: { Text("Том «\(m.volumeName)», запись \(volume(m.target)). Даже быстрый тест поддельного накопителя может повредить другие файлы. Используйте пустой диск без важных данных.") }
             .alert("DriveCheck", isPresented: Binding(get: { m.issue != nil }, set: { if !$0 { m.issue = nil } })) {
                 Button("OK") { m.issue = nil }
             } message: { Text(m.issue ?? "") }
@@ -133,7 +135,7 @@ struct Dashboard: View {
             ProgressView(value: Double(count), total: Double(r.target))
             Text("\(volume(count)) из \(volume(r.target)) · \(count * 100 / r.target)%")
             Text(rate > 0 ? "До конца этапа ≈ \(Duration.seconds(Double(r.target-count)/rate).formatted(.time(pattern: .hourMinuteSecond)))" : "Оцениваем время…")
-            Text("Оставьте приложение открытым.").foregroundStyle(.secondary)
+            Text(m.stopping ? "Ждём завершения операции диска. Не отключайте его." : "Оставьте приложение открытым.").foregroundStyle(.secondary)
         }
         if r.phase == .waiting {
             Text("Запись завершена. Безопасно извлеките диск в «Файлах», подключите снова и выберите ту же папку. Так мы перечитаем данные после переподключения.")
@@ -143,8 +145,17 @@ struct Dashboard: View {
         LabeledContent("Проверено", value: volume(r.verified)).bold()
         LabeledContent("Запись", value: speed(r.writeRate))
         LabeledContent("Чтение", value: speed(r.readRate))
+        if let count = r.mismatches, count > 0 {
+            Text("Обнаружены отличия: \(count) байт").foregroundStyle(.orange)
+        }
+        if r.cacheUnavailable == true {
+            Text("Не удалось отключить кэш. Скорость может быть завышена.").foregroundStyle(.orange)
+        }
         if !r.full { Text("Быстрый тест не подтверждает полную ёмкость.") }
         if !r.phase.running {
+            if r.phase == .failed || r.phase == .space || r.phase == .disconnected {
+                Text(r.events.last ?? "").font(.footnote)
+            }
             if r.phase == .damaged { Text("Данные не совпали с записанными. Причина может быть в носителе или подключении.") }
             if r.full && r.phase == .passed { Text("Подтверждена только проверенная область диска.") }
             Text("Тестовая папка остаётся на диске\n\(r.folder)").font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)

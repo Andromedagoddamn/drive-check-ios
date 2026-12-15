@@ -4,7 +4,13 @@ import UIKit
 final class StopFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var value = false
-    func stop() { lock.withLock { value = true } }
+    private var coordinator: NSFileCoordinator?
+    func register(_ item: NSFileCoordinator) { lock.withLock { coordinator = item } }
+    func unregister() { lock.withLock { coordinator = nil } }
+    func stop() {
+        let pending = lock.withLock { value = true; return coordinator }
+        pending?.cancel()
+    }
     var stopped: Bool { lock.withLock { value } }
 }
 
@@ -12,6 +18,9 @@ final class StopFlag: @unchecked Sendable {
 final class Model: ObservableObject {
     @Published var report: Report?
     @Published var selection: URL?
+    @Published var volumeName = ""
+    @Published var selecting = false
+    private var deviceID: dev_t?
     @Published var free = 0
     @Published var full = false
     @Published var issue: String?
@@ -50,29 +59,35 @@ final class Model: ObservableObject {
         if !value.phase.running { stopping = false }
     }
     func select(_ url: URL) {
+        guard !selecting, report?.phase.running != true else { return }
+        let waiting = report?.phase == .waiting ? report : nil
+        if waiting == nil { selection = nil; free = 0; deviceID = nil }
         guard url.startAccessingSecurityScopedResource() else { issue = "Нет доступа к папке."; return }
-        defer { url.stopAccessingSecurityScopedResource() }
-        if let r = report, r.phase == .waiting {
-            guard FileManager.default.fileExists(atPath: url.appending(path: r.folder).path) else {
-                issue = "Тестовая папка не найдена. Выберите ту же папку, что и при записи."
-                return
+        selecting = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let volume = try? ExternalVolume(url, writing: waiting == nil)
+            let found = waiting.map { FileManager.default.fileExists(atPath: url.appending(path: $0.folder).path) } ?? true
+            DispatchQueue.main.async {
+                defer { url.stopAccessingSecurityScopedResource(); self.selecting = false }
+                guard let volume else {
+                    self.issue = "Не удалось подтвердить внешний локальный диск. Проверьте расположение и доступ."
+                    return
+                }
+                if let waiting {
+                    guard self.report?.phase == .waiting else { return }
+                    guard found else { self.issue = "Выберите исходную папку на диске."; return }
+                    self.launch(waiting, url, verify: true)
+                } else {
+                    self.selection = url
+                    self.deviceID = volume.device
+                    self.volumeName = volume.name
+                    self.free = volume.free
+                }
             }
-            launch(r, url, verify: true)
-            return
         }
-        do {
-            let info = try url.resourceValues(forKeys: [.volumeAvailableCapacityKey, .volumeIsReadOnlyKey, .volumeIsLocalKey, .isUbiquitousItemKey])
-            guard info.volumeIsLocal != false, info.isUbiquitousItem != true, info.volumeIsReadOnly != true,
-                  let bytes = info.volumeAvailableCapacity else {
-                issue = "Нужен локальный накопитель с доступом на запись и известным свободным местом."
-                return
-            }
-            selection = url
-            free = bytes
-        } catch { issue = "Не удалось проверить свободное место. Код \((error as NSError).code)" }
     }
     func start() {
-        guard let url = selection, target > 0 else { return }
+        guard report == nil, !selecting, let url = selection, target > 0 else { return }
         var system = utsname()
         uname(&system)
         let model = withUnsafeBytes(of: &system.machine) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
@@ -96,11 +111,11 @@ final class Model: ObservableObject {
         let initial = next
         let token = StopFlag()
         flag = token
+        let device = deviceID
         DispatchQueue.global(qos: .userInitiated).async {
-            let engine = Engine(stopped: { token.stopped }, update: { value in
+            let result = coordinatedRun(initial, url: url, verify: verify, device: device, token: token) { value in
                 DispatchQueue.main.async { self.receive(value) }
-            })
-            let result = engine.run(initial, root: url, verify: verify)
+            }
             url.stopAccessingSecurityScopedResource()
             DispatchQueue.main.async { self.receive(result) }
         }

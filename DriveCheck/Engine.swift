@@ -24,6 +24,8 @@ struct Report: Codable {
     var phase = Phase.writing
     var written = 0, read = 0, verified = 0
     var writeTime = 0.0, readTime = 0.0
+    var mismatches: Int?
+    var cacheUnavailable: Bool?
     var events = [String]()
     var writeRate: Double { Double(written) / max(writeTime, 0.001) }
     var readRate: Double { Double(read) / max(readTime, 0.001) }
@@ -37,6 +39,7 @@ struct Report: Codable {
         \(full ? "Полный" : "Быстрый") · план \(target) байт
         \(events.joined(separator: "\n"))
         Записано \(written) · прочитано \(read) · проверено \(verified) байт
+        Несовпавших байт: \(mismatches.map { String($0) } ?? "нет точного подсчёта")
         Запись \(speed(writeRate)) · чтение \(speed(readRate))
         """
     }
@@ -79,10 +82,19 @@ struct Engine {
     var chunk = 256 * mib
     var stopped: () -> Bool
     var update: (Report) -> Void
+    var validateDirectory: (Int32, Int) throws -> Void = { _, _ in }
     var checkIO: () throws -> Void = {}
 
     func run(_ initial: Report, root: URL, verify: Bool = false) -> Report {
         var r = initial
+        guard r.target > 0, r.target % mib == 0, chunk > 0, chunk % mib == 0,
+              r.target <= Int.max - chunk, r.folder.hasPrefix("DriveCheck-"),
+              UUID(uuidString: String(r.folder.dropFirst(11))) != nil else {
+            r.mark(.failed, "Некорректный план проверки")
+            return r
+        }
+        r.mismatches = 0
+        if verify { r.read = 0; r.verified = 0; r.readTime = 0 }
         var start = ProcessInfo.processInfo.systemUptime
         func tick() {
             let time = ProcessInfo.processInfo.systemUptime - start
@@ -93,9 +105,11 @@ struct Engine {
         let actual = UnsafeMutableRawBufferPointer.allocate(byteCount: mib, alignment: 16)
         defer { expected.deallocate(); actual.deallocate() }
         do {
-            let parent = root.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | O_DIRECTORY) }
+            let parent = root.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) }
             guard parent >= 0 else { throw DiskError() }
             defer { close(parent) }
+            if stopped() { throw DiskError(ECANCELED) }
+            try validateDirectory(parent, verify ? 0 : r.target)
             if !verify && mkdirat(parent, r.folder, 0o700) != 0 { throw DiskError() }
             let dir = openat(parent, r.folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
             guard dir >= 0 else { throw DiskError() }
@@ -107,13 +121,24 @@ struct Engine {
                 var last = start
                 for base in stride(from: 0, to: r.target, by: chunk) {
                     if stopped() { throw DiskError(ECANCELED) }
+                    if writing { try validateDirectory(dir, r.target - base) }
                     let name = "block-\(base / chunk).bin"
                     let flags = O_NOFOLLOW | (writing ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY | O_NONBLOCK)
                     var fd = openat(dir, name, flags, mode_t(0o600))
                     guard fd >= 0 else { throw DiskError() }
                     defer { if fd >= 0 { close(fd) } }
                     #if !os(Linux)
-                    _ = fcntl(fd, F_NOCACHE, 1)
+                    if fcntl(fd, F_NOCACHE, 1) == -1 && r.cacheUnavailable != true {
+                        r.cacheUnavailable = true
+                        r.mark(r.phase, "Кэш не отключён, POSIX \(errno). Скорость может быть завышена.")
+                        if !writing && !verify {
+                            r.read = 0
+                            r.verified = 0
+                            r.readTime = 0
+                            r.mark(.waiting, "Нужно повторное чтение после извлечения")
+                            return r
+                        }
+                    }
                     #endif
                     for pos in stride(from: base, to: min(base + chunk, r.target), by: mib) {
                         if stopped() { throw DiskError(ECANCELED) }
@@ -121,6 +146,7 @@ struct Engine {
                         pattern(expected, seed: r.seed, offset: pos)
                         var done = 0
                         while done < mib {
+                            if stopped() { throw DiskError(ECANCELED) }
                             let n = writing ? write(fd, expected.baseAddress! + done, mib - done)
                                             : read(fd, actual.baseAddress! + done, mib - done)
                             if n < 0 && errno == EINTR { continue }
@@ -137,8 +163,20 @@ struct Engine {
                         if !writing {
                             if memcmp(expected.baseAddress!, actual.baseAddress!, mib) == 0 {
                                 r.verified += mib
-                            } else if r.read - r.verified == mib {
-                                r.mark(.reading, "Несовпадение блока @ \(pos)")
+                            } else {
+                                var count = 0
+                                var first = 0
+                                for i in 0..<mib where expected[i] != actual[i] {
+                                    if count == 0 { first = pos + i }
+                                    count += 1
+                                }
+                                r.verified += mib - count
+                                r.mismatches = (r.mismatches ?? 0) + count
+                                if r.events.count < 32 {
+                                    r.mark(.reading, "Первое отличие @ \(first), в блоке \(count) байт")
+                                } else if r.events.count == 32 {
+                                    r.mark(.reading, "Дальше только суммарный подсчёт")
+                                }
                             }
                         }
                         let now = ProcessInfo.processInfo.systemUptime
@@ -151,7 +189,7 @@ struct Engine {
                 }
                 tick()
                 if stopped() { throw DiskError(ECANCELED) }
-                if writing && r.full { r.mark(.waiting); return r }
+                if writing && (r.full || r.cacheUnavailable == true) { r.mark(.waiting); return r }
             }
             r.mark(r.verified == r.target ? .passed : .damaged)
         } catch let e as DiskError {
