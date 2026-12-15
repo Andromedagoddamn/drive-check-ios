@@ -60,7 +60,10 @@ struct Dashboard: View {
                         Button("Выбрать другую папку") { picker = true }
                     } else if let disk = m.current {
                         Label(disk.name, systemImage: "externaldrive").font(.title2.bold())
-                        if disk.free >= 0 { Text("Свободно \(volume(disk.free))") }
+                        if disk.permissionNeeded {
+                            Label("Для записи потребуется разрешение iOS", systemImage: "lock")
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
                         Text(m.target > 0 ? "Быстрая проверка · 256 МиБ. Тестовый файл останется в DCIM." : "Для проверки нужно 320 МиБ доступного места. Проверьте доступ к диску.")
                         Button("Выбрать папку для полного теста") { picker = true }
                     } else {

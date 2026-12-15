@@ -4,6 +4,7 @@ import Darwin
 struct ExternalVolume {
     let device: dev_t
     let free: Int
+    let total: Int?
     let name: String
 
     let uuid: String?
@@ -41,6 +42,8 @@ struct ExternalVolume {
         else { throw Problem.capacity }
         device = selected.st_dev
         free = capacity
+        let size = UInt64(fs.f_blocks).multipliedReportingOverflow(by: UInt64(fs.f_bsize))
+        total = size.overflow ? nil : Int(exactly: size.partialValue)
         uuid = info?.volumeUUIDString?.lowercased()
         name = info?.volumeName ?? url.lastPathComponent
     }

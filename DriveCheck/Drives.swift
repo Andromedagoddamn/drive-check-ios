@@ -11,6 +11,20 @@ struct DriveChoice: Identifiable {
 
     var storage: AVExternalStorageDevice? = nil
 
+    var total: Int? = nil
+
+    var permissionNeeded: Bool {
+        storage != nil && AVExternalStorageDevice.authorizationStatus != .authorized
+    }
+
+    var capacityLabel: String {
+        guard free >= 0 else { return "Объём неизвестен" }
+        let available = ByteCountFormatter.string(fromByteCount: Int64(free), countStyle: .file)
+        guard let total, total > 0 else { return "Свободно " + available }
+        let size = ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file)
+        return "Свободно " + available + " из " + size
+    }
+
     static func scan(_ folders: [URL]) -> [DriveChoice] {
         var result = [DriveChoice]()
         for url in folders {
@@ -19,7 +33,7 @@ struct DriveChoice: Identifiable {
             guard let disk = try? ExternalVolume(url, writing: true),
                   !result.contains(where: { $0.device == disk.device }) else { continue }
             result.append(DriveChoice(id: disk.uuid ?? url.path, name: disk.name,
-                                      free: disk.free, url: url, device: disk.device))
+                                      free: disk.free, url: url, device: disk.device, total: disk.total))
         }
         if AVExternalStorageDeviceDiscoverySession.isSupported,
            let session = AVExternalStorageDeviceDiscoverySession.shared {
@@ -27,7 +41,7 @@ struct DriveChoice: Identifiable {
                 let id = disk.uuid?.uuidString.lowercased() ?? String(describing: ObjectIdentifier(disk))
                 guard !result.contains(where: { $0.id == id }) else { continue }
                 result.append(DriveChoice(id: id, name: disk.displayName ?? "Внешний диск",
-                                          free: disk.freeSize, url: nil, device: nil, storage: disk))
+                                          free: disk.freeSize, url: nil, device: nil, storage: disk, total: disk.totalSize))
             }
         }
         return result
@@ -55,23 +69,35 @@ struct DriveBar: View {
                     if model.searching { ProgressView().controlSize(.small) }
                     Text(model.searching ? "Поиск…" : "Нет дисков").font(.subheadline)
                 }.frame(maxWidth: .infinity)
-            } else {
-                HStack(spacing: 0) {
-                    if model.drives.count > 1 {
-                        Button { move(-1) } label: {
-                            Image(systemName: "chevron.left").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Предыдущий диск")
+            } else if let disk = model.current,
+                      let index = model.drives.firstIndex(where: { $0.id == disk.id }) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 5) {
+                        Text(disk.name).font(.subheadline.bold()).lineLimit(1).truncationMode(.middle)
+                        Image(systemName: disk.permissionNeeded ? "lock.fill" : "checkmark.circle.fill")
+                            .font(.caption2).foregroundStyle(disk.permissionNeeded ? Color.orange : Color.mint)
+                            .accessibilityLabel(disk.permissionNeeded ? "Нужно разрешение" : "Доступ разрешён")
+                        Spacer(minLength: 0)
+                        Text("\(index + 1)/\(model.drives.count)").monospacedDigit()
+                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
+                        if model.drives.count > 1 {
+                            Image(systemName: "chevron.right").font(.caption2.bold())
+                        }
                     }
-                    Text(model.volumeName).font(.subheadline.weight(.semibold))
-                        .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, minHeight: 44)
-                        .id(model.currentID).transition(.opacity)
-                    if model.drives.count > 1 {
-                        Button { move(1) } label: {
-                            Image(systemName: "chevron.right").frame(width: 44, height: 44)
-                        }.accessibilityLabel("Следующий диск")
+                    Text(disk.capacityLabel).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
+                        .foregroundStyle(.secondary)
+                    if let total = disk.total, total > 0, disk.free >= 0 {
+                        ProgressView(value: Double(max(0, total - disk.free)), total: Double(total))
+                            .progressViewStyle(.linear).controlSize(.mini)
+                            .accessibilityLabel("Занято")
                     }
                 }
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .padding(.horizontal, 10)
                 .contentShape(Rectangle())
+                .onTapGesture { move(1) }
+                .accessibilityElement(children: .combine)
+                .accessibilityAdjustableAction { direction in move(direction == .increment ? 1 : -1) }
                 .gesture(DragGesture(minimumDistance: 20).onEnded { value in
                     if abs(value.translation.width) > abs(value.translation.height) {
                         move(value.translation.width < 0 ? 1 : -1)

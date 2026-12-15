@@ -111,7 +111,7 @@ final class Model: ObservableObject {
                     let id = volume.uuid ?? url.path
                     self.drives.removeAll { $0.id == id || $0.device == volume.device }
                     self.drives.insert(DriveChoice(id: id, name: volume.name, free: volume.free,
-                                                   url: url, device: volume.device), at: 0)
+                                                   url: url, device: volume.device, total: volume.total), at: 0)
                     self.currentID = id
                     self.full = false
                 }
