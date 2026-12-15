@@ -36,7 +36,10 @@ struct CopyLog: View {
 
 struct Dashboard: View {
     @ObservedObject var m: Model
-    @State private var picker = false, help = false, history = false, confirm = false
+    @State private var picker = false
+    @State private var help = false
+    @State private var history = false
+    @State private var confirm = false
     private let accent = Color(red: 0.62, green: 0.92, blue: 0.95)
     var body: some View {
         NavigationStack {
@@ -94,7 +97,7 @@ struct Dashboard: View {
             }
             .alert("Диск пустой?", isPresented: $confirm) {
                 Button("Отмена", role: .cancel) {}
-                Button("Записать \(m.target / mib) МиБ", role: .destructive) { m.start() }
+                Button("Начать запись", role: .destructive) { m.start() }
             } message: { Text("Поддельный накопитель может повредить существующие данные. Используйте только пустой диск без важных файлов.") }
             .alert("DriveCheck", isPresented: Binding(get: { m.issue != nil }, set: { if !$0 { m.issue = nil } })) {
                 Button("OK") { m.issue = nil }

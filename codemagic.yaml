@@ -9,7 +9,7 @@ workflows:
       - name: Generate project
         script: |
           set -euo pipefail
-          command -v xcodegen || brew install xcodegen
+          command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install xcodegen
           xcodegen generate
       - name: Compile arm64 and package unsigned IPA for local signing
         script: |
