@@ -2,7 +2,7 @@
 
 Проверка USB-дисков, флешек и карт памяти на iPhone и iPad. Работает офлайн, без аккаунта.
 
-**[⬇ Скачать DriveCheck.ipa](https://github.com/Andromedagoddamn/drive-check-ios/releases/latest/download/DriveCheck.ipa)** · [Все версии](https://github.com/Andromedagoddamn/drive-check-ios/releases) · iOS / iPadOS 18+
+**[⬇ Скачать DriveCheck.ipa](https://github.com/Andromedagoddamn/drive-check-ios/releases/download/build-5/DriveCheck.ipa)** · [Все версии](https://github.com/Andromedagoddamn/drive-check-ios/releases) · iOS / iPadOS 18+
 
 Подпишите скачанный IPA своим сертификатом в GBox и установите приложение.
 
