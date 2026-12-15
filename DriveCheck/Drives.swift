@@ -17,12 +17,12 @@ struct DriveChoice: Identifiable {
         storage != nil && AVExternalStorageDevice.authorizationStatus != .authorized
     }
 
-    var capacityLabel: String {
+    func capacityLabel(compact: Bool = false) -> String {
         guard free >= 0 else { return "Объём неизвестен" }
         let available = ByteCountFormatter.string(fromByteCount: Int64(free), countStyle: .file)
         guard let total, total > 0 else { return "Свободно " + available }
         let size = ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file)
-        return "Свободно " + available + " из " + size
+        return compact ? available + " / " + size : "Свободно " + available + " из " + size
     }
 
     static func scan(_ folders: [URL]) -> [DriveChoice] {
@@ -53,10 +53,66 @@ struct DriveBar: View {
     @Binding var picker: Bool
     @Binding var confirm: Bool
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private func move(_ step: Int) {
         let choices = model.drives
-        guard let index = choices.firstIndex(where: { $0.id == model.currentID }) else { return }
-        model.currentID = choices[(index + step + choices.count) % choices.count].id
+        guard let index = choices.firstIndex(where: { $0.id == model.currentID }),
+              choices.indices.contains(index + step) else { return }
+        model.currentID = choices[index + step].id
+    }
+
+    private func neighbor(_ disk: DriveChoice, step: Int) -> some View {
+        let previous = step < 0
+        return Button { move(step) } label: {
+            VStack(spacing: 3) {
+                ViewThatFits(in: .horizontal) {
+                    Text(disk.name).font(.caption2.bold()).fixedSize()
+                    Image(systemName: "externaldrive").font(.caption)
+                }
+                Image(systemName: previous ? "chevron.left" : "chevron.right")
+                    .font(.caption.bold()).foregroundStyle(.cyan)
+            }
+            .frame(width: 36, height: 48)
+            .background(Color.white.opacity(0.08), in: UnevenRoundedRectangle(
+                topLeadingRadius: previous ? 3 : 13, bottomLeadingRadius: previous ? 3 : 13,
+                bottomTrailingRadius: previous ? 13 : 3, topTrailingRadius: previous ? 13 : 3))
+            .frame(width: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel((previous ? "Предыдущий диск, " : "Следующий диск, ") + disk.name)
+    }
+
+    private func card(_ disk: DriveChoice, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Text(disk.name).font(.subheadline.bold()).lineLimit(1).truncationMode(.middle)
+                Image(systemName: disk.permissionNeeded ? "lock.fill" : "checkmark.circle.fill")
+                    .font(.caption2).foregroundStyle(disk.permissionNeeded ? Color.orange : Color.mint)
+                    .accessibilityLabel(disk.permissionNeeded ? "Нужно разрешение" : "Доступ разрешён")
+                Spacer(minLength: 0)
+                if model.drives.count > 1 {
+                    Text("\(index + 1)/\(model.drives.count)").monospacedDigit()
+                        .font(.caption2.weight(.medium)).foregroundStyle(.secondary).fixedSize()
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                Text(disk.capacityLabel()).fixedSize()
+                Text(disk.capacityLabel(compact: true)).lineLimit(1).minimumScaleFactor(0.75)
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            .accessibilityLabel(disk.capacityLabel())
+            if let total = disk.total, total > 0, disk.free >= 0 {
+                ProgressView(value: Double(max(0, total - disk.free)), total: Double(total))
+                    .progressViewStyle(.linear).controlSize(.mini)
+                    .accessibilityLabel("Занято")
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+        .padding(.horizontal, 9).padding(.vertical, 4)
+        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+        .accessibilityElement(children: .combine)
+        .accessibilityAdjustableAction { direction in move(direction == .increment ? 1 : -1) }
     }
 
     var body: some View {
@@ -71,46 +127,31 @@ struct DriveBar: View {
                 }.frame(maxWidth: .infinity)
             } else if let disk = model.current,
                       let index = model.drives.firstIndex(where: { $0.id == disk.id }) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        Text(disk.name).font(.subheadline.bold()).lineLimit(1).truncationMode(.middle)
-                        Image(systemName: disk.permissionNeeded ? "lock.fill" : "checkmark.circle.fill")
-                            .font(.caption2).foregroundStyle(disk.permissionNeeded ? Color.orange : Color.mint)
-                            .accessibilityLabel(disk.permissionNeeded ? "Нужно разрешение" : "Доступ разрешён")
-                        Spacer(minLength: 0)
-                        Text("\(index + 1)/\(model.drives.count)").monospacedDigit()
-                            .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                        if model.drives.count > 1 {
-                            Image(systemName: "chevron.right").font(.caption2.bold())
-                        }
+                HStack(spacing: 0) {
+                    let last = index == model.drives.count - 1
+                    if index > 0 {
+                        neighbor(model.drives[index - 1], step: -1)
                     }
-                    Text(disk.capacityLabel).font(.caption).lineLimit(1).minimumScaleFactor(0.75)
-                        .foregroundStyle(.secondary)
-                    if let total = disk.total, total > 0, disk.free >= 0 {
-                        ProgressView(value: Double(max(0, total - disk.free)), total: Double(total))
-                            .progressViewStyle(.linear).controlSize(.mini)
-                            .accessibilityLabel("Занято")
+                    card(disk, index: index).id(disk.id)
+                    if !last {
+                        neighbor(model.drives[index + 1], step: 1)
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: 46)
-                .padding(.horizontal, 10)
+                .padding(.trailing, 5)
                 .contentShape(Rectangle())
-                .onTapGesture { move(1) }
-                .accessibilityElement(children: .combine)
-                .accessibilityAdjustableAction { direction in move(direction == .increment ? 1 : -1) }
-                .gesture(DragGesture(minimumDistance: 20).onEnded { value in
+                .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
                     if abs(value.translation.width) > abs(value.translation.height) {
                         move(value.translation.width < 0 ? 1 : -1)
                     }
                 })
-                .animation(.easeOut(duration: 0.15), value: model.currentID)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.currentID)
             }
             Button {
                 model.prepareStart()
                 confirm = true
             } label: {
                 Text("Старт").font(.subheadline.bold()).foregroundStyle(.black)
-                    .padding(.horizontal, 17).frame(height: 40)
+                    .padding(.horizontal, 14).frame(height: 42)
                     .background(Color(red: 0.62, green: 0.92, blue: 0.95), in: Capsule())
                     .frame(minHeight: 44)
             }.disabled(model.target == 0).opacity(model.target == 0 ? 0.4 : 1)
