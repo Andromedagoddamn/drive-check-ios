@@ -104,7 +104,7 @@ precondition(collision.phase == .failed && collision.written == 0)
 precondition(collision.directFile == nil)
 precondition(two.map?.cells[0].first == 17 && two.map?.cells[1].first == mib + 9)
 precondition(short.map?.cells[2].missing == mib - 1024 && short.map?.cells[4].checked == mib)
-precondition(quick.verdict.contains("Предварительно") || quick.reread == true)
+precondition(quick.verificationLabel.contains("сразу") || quick.reread == true)
 let lost = truncated.run(input(), root: root)
 try fm.removeItem(at: root.appendingPathComponent(lost.folder).appendingPathComponent("block-1.bin"))
 let partial = truncated.run(lost, root: root, verify: true)
@@ -137,3 +137,37 @@ precondition(Report.plan(free: 200*1024*mib, full: true) == 199*1024*mib)
 let oldData = try JSONSerialization.jsonObject(with: JSONEncoder().encode(quick)) as! [String:Any]
 let legacy = try JSONDecoder().decode(Report.self, from: JSONSerialization.data(withJSONObject: oldData.filter { !["map","trace","reread"].contains($0.key) }))
 precondition(legacy.map == nil && legacy.trace == nil && legacy.phase == .passed)
+
+let recovered = trace(steady + [10,10,10,10,10] + steady)
+precondition(recovered.drop?.ended == 15 && recovered.drop?.started == 10)
+let repeated = trace(steady + [10,10,10,10,10] + steady + [20,20,20,20,20])
+precondition(repeated.episodeCount == 2 && repeated.episodes?.last?.ended == nil)
+var tail = WriteTrace()
+tail.record(bytes: mib, time: 0.3)
+tail.record(bytes: mib, time: 0.8, final: true)
+precondition(tail.points.count == 1 && tail.points[0].rate > 0)
+precondition(quick.readTrace?.points.last?.bytes == quick.target)
+var a = directResult
+a.volumeID = "a"
+a.volumeSize = 512*mib
+a.trace = recovered
+var b = a
+b.folder = input().folder
+precondition(a.comparison(with: [b])?.contains("2 из 2") == true)
+b.volumeID = "other"
+precondition(a.comparison(with: [b]) == nil)
+try removeTestData(directResult, root: directURL, stopped: { false })
+precondition(!fm.fileExists(atPath: directURL.path))
+try Data(repeating: 42, count: direct.target).write(to: directURL)
+do {
+    try removeTestData(directResult, root: directURL, stopped: { false })
+    preconditionFailure("Replaced file was removed")
+} catch {}
+precondition(fm.fileExists(atPath: directURL.path))
+let cleanRun = truncated.run(input(), root: root)
+let cleanPass = truncated.run(cleanRun, root: root, verify: true)
+let unrelated = root.appendingPathComponent(cleanPass.folder).appendingPathComponent("mine")
+try Data([17]).write(to: unrelated)
+try removeTestData(cleanPass, root: root, stopped: { false })
+precondition(fm.fileExists(atPath: unrelated.path))
+print("Recovery, repeated dips, final samples, comparison and cleanup OK")

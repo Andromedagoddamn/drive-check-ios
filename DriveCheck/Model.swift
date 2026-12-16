@@ -169,6 +169,9 @@ final class Model: ObservableObject {
         var r = Report(device: device, full: full, target: target)
         if let selection, currentID != selection.path { r.volumeID = currentID }
         r.volumeSize = current?.total
+        r.driveName = current?.name
+        if let storage { r.volumeID = storage.uuid?.uuidString.lowercased() }
+        cleanupURL = nil
         history.insert(r, at: 0)
         if history.count > 100 { history.removeLast(history.count - 100) }
         let initialReport = r
@@ -177,7 +180,9 @@ final class Model: ObservableObject {
             flag = token
             receive(r)
             DispatchQueue.global(qos: .userInitiated).async {
-                let result = directRun(initialReport, storage: storage, token: token) { value in
+                let result = directRun(initialReport, storage: storage, token: token, retainFile: { url in
+                    DispatchQueue.main.async { self.cleanupURL = url }
+                }) { value in
                     DispatchQueue.main.async { self.receive(value) }
                 }
                 DispatchQueue.main.async { self.receive(result) }
@@ -200,7 +205,10 @@ final class Model: ObservableObject {
                 DispatchQueue.main.async { self.receive(value) }
             }
             if scoped { url.stopAccessingSecurityScopedResource() }
-            DispatchQueue.main.async { self.receive(result) }
+            DispatchQueue.main.async {
+                if result.phase == .passed { self.cleanupURL = url }
+                self.receive(result)
+            }
         }
     }
     func stop() {
@@ -209,5 +217,64 @@ final class Model: ObservableObject {
             receive(r)
         } else { stopping = true; flag.stop() }
     }
-    func reset() { report = nil; full = false }
+    @Published private var cleanupURL: URL?
+    @Published var cleaning = false
+    var canClean: Bool { cleanupURL != nil && report?.phase == .passed && !cleaning }
+
+    func clean() {
+        guard canClean, let url = cleanupURL, let currentReport = report else { return }
+        cleaning = true
+        let token = StopFlag()
+        flag = token
+        UIApplication.shared.isIdleTimerDisabled = true
+        DispatchQueue.global(qos: .utility).async {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let coordinator = NSFileCoordinator(filePresenter: nil)
+            token.register(coordinator)
+            defer { token.unregister() }
+            var failure: NSError?
+            var completed = false
+            coordinator.coordinate(writingItemAt: url, options: [], error: &failure) { location in
+                do {
+                    if currentReport.directFile == nil {
+                        let volume = try ExternalVolume(location, writing: true)
+                        guard currentReport.matchesVolume(id: volume.uuid, size: volume.total) else { return }
+                    }
+                    try removeTestData(currentReport, root: location, stopped: { token.stopped })
+                    completed = true
+                } catch { return }
+            }
+            let success = completed && failure == nil
+            DispatchQueue.main.async {
+                self.cleaning = false
+                self.stopping = false
+                self.cleanupURL = nil
+                UIApplication.shared.isIdleTimerDisabled = false
+                if success {
+                    var updated = currentReport
+                    updated.cleaned = true
+                    self.receive(updated)
+                } else {
+                    self.issue = "Очистка не завершена. Проверьте оставшиеся файлы в «Файлах». Изменённые файлы не удаляются."
+                }
+            }
+        }
+    }
+
+    func clearHistory() {
+        guard !cleaning, !selecting, report?.phase.running != true, report?.phase != .waiting else { return }
+        history.removeAll()
+        reset()
+        save()
+    }
+
+    func reset() {
+        guard !cleaning else { return }
+        cleanupURL = nil
+        report = nil
+        full = false
+        searching = drives.isEmpty
+        Task { await refresh(); searching = false }
+    }
 }

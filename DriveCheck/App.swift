@@ -41,6 +41,8 @@ struct Dashboard: View {
     @State private var help = false
     @State private var history = false
     @State private var confirm = false
+    @State private var confirmClean = false
+    @State private var confirmHistory = false
     private let accent = Color(red: 0.62, green: 0.92, blue: 0.95)
     var body: some View {
         NavigationStack {
@@ -87,7 +89,10 @@ struct Dashboard: View {
             }
             .safeAreaInset(edge: .bottom) {
                 VStack {
-                    if m.selecting { ProgressView("Проверяем расположение…") }
+                    if m.cleaning {
+                        ProgressView("Сверяем файлы перед удалением…")
+                        Button("Остановить очистку") { m.stop() }.disabled(m.stopping)
+                    } else if m.selecting { ProgressView("Проверяем расположение…") }
                     else if let r = m.report {
                         if r.phase == .waiting {
                             Button("Выбрать диск для чтения") { picker = true }
@@ -99,6 +104,7 @@ struct Dashboard: View {
                         DriveBar(model: m, picker: $picker, confirm: $confirm)
                     }
                 }.buttonStyle(DriveButton()).frame(maxWidth: 620).padding()
+                    .frame(maxWidth: .infinity).background(.bar)
             }
             .task {
                 m.observeDisks()
@@ -119,6 +125,10 @@ struct Dashboard: View {
                     if let url { m.select(url) }
                 }
             }
+            .alert("Удалить тестовые данные?", isPresented: $confirmClean) {
+                Button("Отмена", role: .cancel) {}
+                Button("Удалить", role: .destructive) { m.clean() }
+            } message: { Text("Каждый файл будет перечитан и сверён перед удалением. При остановке часть файлов может остаться.") }
             .alert("Диск пустой?", isPresented: $confirm) {
                 Button("Отмена", role: .cancel) {}
                 Button("Начать запись", role: .destructive) { m.start() }
@@ -130,13 +140,24 @@ struct Dashboard: View {
                 NavigationStack {
                     List(m.history, id: \.folder) { r in
                         VStack(alignment: .leading, spacing: 12) {
+                            if let name = r.driveName { Text(name).bold() }
                             Text(r.log).font(.footnote.monospaced())
                             if r.trace != nil {
                                 DisclosureGroup("График и карта") { DiagnosticsView(report: r) }
                             }
                             CopyLog(report: r)
                         }
-                    }.navigationTitle("Журнал").toolbar { Button("Готово") { history = false } }
+                    }.navigationTitle("Журнал").toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Очистить", role: .destructive) { confirmHistory = true }
+                                .disabled(m.history.isEmpty || m.cleaning || m.selecting || m.report?.phase.running == true || m.report?.phase == .waiting)
+                        }
+                        ToolbarItem(placement: .confirmationAction) { Button("Готово") { history = false } }
+                    }
+                    .alert("Удалить историю проверок?", isPresented: $confirmHistory) {
+                        Button("Отмена", role: .cancel) {}
+                        Button("Удалить", role: .destructive) { m.clearHistory(); history = false }
+                    } message: { Text("Файлы на диске останутся. Кнопка их очистки доступна только до закрытия результата.") }
                 }
             }
             .sheet(isPresented: $help) {
@@ -145,7 +166,7 @@ struct Dashboard: View {
                         Text("Если диска нет в «Обзоре», проверьте кабель, питание и доступ в приложении «Файлы». Выбирайте сам накопитель или папку на нём, без облачных хранилищ.")
                         Text("Во время теста держите DriveCheck открытым. Скорость включает обработку данных. Полный тест проверяет только записанную область.")
                         Text("Просадка отмечается, если четыре из пяти замеров ниже 60% устойчивой скорости. Причиной могут быть кэш, нагрев или подключение. Карта показывает смещения в тестовых файлах, а не физические секторы.")
-                        Text("Файлы остаются на диске. После проверки удалите только созданный тестом файл или папку через «Файлы».")
+                        Text("После успешного теста очистка доступна до закрытия результата. Если iOS запретит удаление, удалите только созданные тестом файлы через «Файлы».")
                     }.navigationTitle("Как проверить диск").toolbar { Button("Готово") { help = false } }
                 }.presentationDetents([.medium, .large])
             }
@@ -153,7 +174,16 @@ struct Dashboard: View {
     }
 
     @ViewBuilder func result(_ r: Report) -> some View {
+        if let name = r.driveName {
+            Label(name, systemImage: "externaldrive").font(.headline)
+            if let size = r.volumeSize, size > 0 { Text(volume(size)).foregroundStyle(.secondary) }
+        }
         Text(r.verdict).font(.title2.bold())
+        if r.phase == .passed { Text(r.verificationLabel).font(.subheadline) }
+        Text(r.durationLabel).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+        if let comparison = r.comparison(with: m.history) {
+            Text(comparison).font(.subheadline).foregroundStyle(.cyan)
+        }
         if r.phase.running {
             let writing = r.phase == .writing
             let count = writing ? r.written : r.read
@@ -185,10 +215,15 @@ struct Dashboard: View {
             }
             if r.phase == .damaged { Text("Данные не совпали с записанными. Причина может быть в носителе или подключении.") }
             if r.full && r.phase == .passed { Text("Подтверждена только проверенная область диска.") }
-            if let file = r.directFile {
+            if r.cleaned == true {
+                Label("Тестовые файлы удалены", systemImage: "checkmark.circle")
+            } else if let file = r.directFile {
                 Text("Тестовый файл: \(file)").font(.footnote).textSelection(.enabled)
             } else if r.written > 0 {
                 Text("Тестовая папка: \(r.folder)").font(.footnote).textSelection(.enabled)
+            }
+            if m.canClean {
+                Button("Удалить тестовые данные", role: .destructive) { confirmClean = true }
             }
             CopyLog(report: r)
         }

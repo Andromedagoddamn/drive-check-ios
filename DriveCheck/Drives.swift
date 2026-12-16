@@ -160,7 +160,7 @@ struct DriveBar: View {
     }
 }
 
-func directRun(_ report: Report, storage: AVExternalStorageDevice, token: StopFlag,
+func directRun(_ report: Report, storage: AVExternalStorageDevice, token: StopFlag, retainFile: (URL) -> Void,
                update: @escaping (Report) -> Void) -> Report {
     var result = report
     do {
@@ -179,7 +179,9 @@ func directRun(_ report: Report, storage: AVExternalStorageDevice, token: StopFl
             guard fs.f_bsize > 0, fs.f_bavail >= UInt64(remaining + 64 * mib) / UInt64(fs.f_bsize)
             else { throw DiskError(ENOSPC) }
         })
-        return engine.run(report, root: file, singleFile: true)
+        let completed = engine.run(report, root: file, singleFile: true)
+        if completed.phase == .passed { retainFile(file) }
+        return completed
     } catch let failure as DiskError {
         result.mark(failure.phase, failure.message + ". Можно выбрать папку вручную.")
     } catch {

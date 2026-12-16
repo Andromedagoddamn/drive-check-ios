@@ -10,6 +10,8 @@ struct Slowdown: Codable {
     let offset: Int
     let before: Double
     let after: Double
+    var started: Double?
+    var ended: Double?
     var percent: Int { Int(((1 - after / before) * 100).rounded()) }
 }
 
@@ -17,6 +19,9 @@ struct Slowdown: Codable {
 struct WriteTrace: Codable {
     var points = [WritePoint]()
     var drop: Slowdown?
+    var episodes: [Slowdown]?
+    var episodeCount: Int?
+    private var active: Slowdown?
     private var recent = [WritePoint]()
     private var baseline = 0.0
     private var lastTime = 0.0
@@ -24,7 +29,7 @@ struct WriteTrace: Codable {
 
     mutating func record(bytes: Int, time: Double, final: Bool = false) {
         let duration = time - lastTime
-        guard duration > 0, bytes >= lastBytes, duration >= 0.25 || final else { return }
+        guard duration > 0, bytes > lastBytes, duration >= 0.25 || final else { return }
         let point = WritePoint(time: time, bytes: bytes, rate: Double(bytes - lastBytes) / duration)
         if points.count >= 240 {
             // Merge pairs by elapsed time, preserving total bytes and end times.
@@ -37,16 +42,32 @@ struct WriteTrace: Codable {
         }
         points.append(point)
         defer { lastTime = time; lastBytes = bytes }
-        guard drop == nil, duration >= 0.25, bytes > lastBytes else { return }
+        guard duration >= 0.25 else { return }
         recent.append(point)
         if recent.count > 6 { recent.removeFirst() }
         guard recent.count == 6 else { return }
         let rates = recent.suffix(5).map(\.rate).sorted()
         let median = rates[2]
         // A stable plateau must have at least four consistent samples.
-        if baseline > 0, rates[3] < baseline * 0.6 {
+        if var event = active {
+            // End only after three consecutive samples return to at least 80%.
+            if recent.suffix(3).allSatisfy({ $0.rate >= event.before * 0.8 }) {
+                event.ended = recent[2].time
+                if episodeCount == 1 { drop = event }
+                if (episodeCount ?? 0) <= 16, let index = episodes?.indices.last { episodes?[index] = event }
+                active = nil
+                recent.removeAll(keepingCapacity: true)
+                baseline = median
+            }
+        } else if baseline > 0, rates[3] < baseline * 0.6 {
             let start = recent.indices.dropFirst().first { recent[$0].rate < baseline * 0.6 } ?? 1
-            drop = Slowdown(offset: recent[start - 1].bytes, before: baseline, after: median)
+            let event = Slowdown(offset: recent[start - 1].bytes, before: baseline, after: median,
+                                 started: recent[start - 1].time)
+            active = event
+            if drop == nil { drop = event }
+            episodeCount = (episodeCount ?? 0) + 1
+            if episodes == nil { episodes = [] }
+            if (episodes?.count ?? 0) < 16 { episodes?.append(event) }
         } else if rates[3] <= rates[1] * 1.4 {
             baseline = max(baseline, median)
         }
@@ -98,14 +119,17 @@ struct BlockMap: Codable {
 extension Report {
     var verdict: String {
         guard phase == .passed else { return phase.rawValue }
-        return reread == true ? "Повторное чтение пройдено" : "Предварительно пройдено"
+        return "Ошибок не обнаружено"
     }
     func location(_ offset: Int) -> String {
         guard let map else { return "@ \(offset)" }
         return directFile == nil ? "block-\(offset / map.chunk).bin + \(offset % map.chunk) Б" : "Файл + \(offset) Б"
     }
     var analysisLog: String {
-        var lines = [verdict]
+        var lines = [verdict, durationLabel]
+        if phase == .passed { lines.append(verificationLabel) }
+        if let trace { lines.append("Запись · " + trace.summary(elapsed: writeTime, running: phase == .writing)) }
+        if let readTrace, !readTrace.points.isEmpty { lines.append("Чтение · " + readTrace.summary(elapsed: readTime, running: phase == .reading)) }
         if let drop = trace?.drop {
             lines.append("Снижение на \(drop.percent)% после \(drop.offset) Б · \(speed(drop.before)) → \(speed(drop.after))")
         }
@@ -123,5 +147,63 @@ extension Report {
 extension Report {
     func matchesVolume(id: String?, size: Int?) -> Bool {
         (volumeID == nil || volumeID == id) && (volumeSize == nil || volumeSize == size)
+    }
+}
+
+extension WriteTrace {
+    // Older reports may contain a zero-byte sample after fsync.
+    var samples: [WritePoint] { points.filter { $0.rate > 0 } }
+
+    var statistics: String {
+        let rates = samples.map(\.rate).sorted()
+        guard let low = rates.first, let high = rates.last else { return "Нет замеров" }
+        let mid = (rates[(rates.count - 1) / 2] + rates[rates.count / 2]) / 2
+        let spread = rates[(rates.count - 1) * 9 / 10] - rates[(rates.count - 1) / 10]
+        let label = rates.count < 10 ? "" : (spread <= mid * 0.3 ? " · ровная" : " · переменная")
+        return String(format: "Мин. %.1f · медиана %.1f · макс. %.1f МиБ/с", low / Double(mib), mid / Double(mib), high / Double(mib)) + label
+    }
+
+    func summary(elapsed: Double, running: Bool) -> String {
+        guard let first = drop else {
+            if running { return "Идёт измерение" }
+            return samples.count < 10 || baseline <= 0 ? "Мало данных для оценки просадки" : "Устойчивого снижения нет"
+        }
+        guard let start = first.started else { return "Просадка на \(first.percent)% · восстановление не измерялось" }
+        let count = episodeCount ?? 1
+        let duration = max(0, (first.ended ?? elapsed) - start)
+        let state = first.ended != nil ? "скорость восстановилась" : running ? "снижение продолжается" : "восстановление не зафиксировано"
+        let prefix = count > 1 ? "Просадок: \(count). Первая " : "Просадка "
+        return prefix + String(format: "−%d%% · %.1f с · ", first.percent, duration) + state
+    }
+}
+
+extension Report {
+    var durationLabel: String {
+        let seconds = Int((writeTime + readTime).rounded())
+        return String(format: "Время теста %d:%02d", seconds / 60, seconds % 60)
+    }
+
+    var verificationLabel: String {
+        reread == true ? "Данные совпали при повторном чтении." : "Данные совпали сразу после записи. Сохранность после переподключения не проверена."
+    }
+
+    func comparison(with history: [Report]) -> String? {
+        guard phase == .passed, let id = volumeID, !id.isEmpty, let size = volumeSize else { return nil }
+        let prior = history.filter {
+            $0.folder != folder && $0.volumeID == id && $0.volumeSize == size && $0.phase == .passed &&
+            $0.target == target && $0.full == full && $0.reread == reread && $0.writeRate > 0 && $0.readRate > 0
+        }
+        guard let previous = prior.first else { return nil }
+        var result = String(format: "К прошлому тесту · запись %+.0f%% · чтение %+.0f%%",
+                            (writeRate / previous.writeRate - 1) * 100, (readRate / previous.readRate - 1) * 100)
+        if let offset = trace?.drop?.offset {
+            let comparable = prior.compactMap(\.trace).filter { $0.samples.count >= 10 || $0.drop != nil }
+            let tolerance = max(4 * mib, offset / 10)
+            let matches = comparable.filter { abs(($0.drop?.offset ?? -tolerance - 1) - offset) <= tolerance }
+            if !comparable.isEmpty {
+                result += "\nПросадка около \(offset / mib) МиБ в \(matches.count + 1) из \(comparable.count + 1) тестов (±\(tolerance / mib) МиБ)."
+            }
+        }
+        return result
     }
 }

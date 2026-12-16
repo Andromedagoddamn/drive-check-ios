@@ -24,6 +24,9 @@ struct Report: Codable {
     var phase = Phase.writing
     var written = 0, read = 0, verified = 0
     var writeTime = 0.0, readTime = 0.0
+    var readTrace: WriteTrace?
+    var driveName: String?
+    var cleaned: Bool?
     var trace: WriteTrace?
     var map: BlockMap?
     var reread: Bool?
@@ -104,6 +107,7 @@ struct Engine {
         }
         r.mismatches = 0
         r.reread = verify
+        r.readTrace = WriteTrace()
         r.map = BlockMap(target: r.target, chunk: chunk)
         if !verify { r.trace = WriteTrace(); r.directFile = nil }
         if verify { r.read = 0; r.verified = 0; r.readTime = 0 }
@@ -114,7 +118,11 @@ struct Engine {
                 r.writeTime = time
                 let bytes = r.written; r.trace?.record(bytes: bytes, time: time)
             }
-            if r.phase == .reading { r.readTime = time }
+            if r.phase == .reading {
+                r.readTime = time
+                let bytes = r.read
+                r.readTrace?.record(bytes: bytes, time: time)
+            }
         }
         let expected = UnsafeMutableRawBufferPointer.allocate(byteCount: mib, alignment: 16)
         let actual = UnsafeMutableRawBufferPointer.allocate(byteCount: mib, alignment: 16)
@@ -190,7 +198,6 @@ struct Engine {
                             if n < 0 { throw DiskError() }
                             if n == 0 {
                                 if writing { throw DiskError(EIO) }
-                                r.map?.missing(from: pos + done, to: fileEnd)
                                 if r.events.count < 32 { r.mark(.reading, "EOF @ \(pos + done)") }
                                 break
                             }
@@ -220,7 +227,10 @@ struct Engine {
                                 }
                             }
                         }
-                        if done < mib { break }
+                        if done < mib {
+                            r.map?.missing(from: pos + done, to: fileEnd)
+                            break
+                        }
                         let now = ProcessInfo.processInfo.systemUptime
                         if now - last >= 0.25 { tick(); update(r); last = now }
                     }
@@ -234,6 +244,9 @@ struct Engine {
                     let bytes = r.written, elapsed = r.writeTime
                     r.trace?.record(bytes: bytes, time: elapsed, final: true)
                     update(r)
+                } else {
+                    let bytes = r.read, elapsed = r.readTime
+                    r.readTrace?.record(bytes: bytes, time: elapsed, final: true)
                 }
                 if stopped() { throw DiskError(ECANCELED) }
                 if writing && !singleFile && (r.full || r.cacheUnavailable == true) { r.mark(.waiting); return r }
@@ -245,5 +258,68 @@ struct Engine {
             r.mark(gone && e.phase == .failed ? .disconnected : e.phase, e.message)
         } catch { r.mark(.failed) }
         return r
+    }
+}
+
+// Cleanup is limited to the URL retained in memory from a successful run.
+// Recheck the complete per-session pattern before unlinking each ordinary file.
+func removeTestData(_ report: Report, root: URL, stopped: () -> Bool) throws {
+    guard report.phase == .passed, report.verified == report.target, report.target > 0,
+          report.target % mib == 0, let chunk = report.map?.chunk, chunk > 0, chunk % mib == 0,
+          report.folder.hasPrefix("DriveCheck-"), report.folder.count == 47,
+          UUID(uuidString: String(report.folder.dropFirst(11))) != nil else { throw DiskError(EINVAL) }
+    let direct = report.directFile != nil
+    var parent: Int32 = -1
+    var dir: Int32 = -1
+    defer {
+        if dir >= 0 { close(dir) }
+        if parent >= 0 { close(parent) }
+    }
+    if direct {
+        guard report.target <= chunk, root.pathComponents.suffix(3).joined(separator: "/") == report.directFile
+        else { throw DiskError(EINVAL) }
+    } else {
+        parent = root.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) }
+        guard parent >= 0 else { throw DiskError() }
+        dir = openat(parent, report.folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard dir >= 0 else { throw DiskError() }
+    }
+    let expected = UnsafeMutableRawBufferPointer.allocate(byteCount: mib, alignment: 16)
+    let actual = UnsafeMutableRawBufferPointer.allocate(byteCount: mib, alignment: 16)
+    defer { expected.deallocate(); actual.deallocate() }
+    for base in stride(from: 0, to: report.target, by: chunk) {
+        let path = direct ? root.path : "block-\(base / chunk).bin"
+        let anchor = direct ? AT_FDCWD : dir
+        let fd = openat(anchor, path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else { throw DiskError() }
+        defer { close(fd) }
+        let length = min(chunk, report.target - base)
+        var file = stat()
+        guard fstat(fd, &file) == 0, file.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+              file.st_nlink == 1, file.st_size == length else { throw DiskError(EINVAL) }
+        for pos in stride(from: base, to: base + length, by: mib) {
+            if stopped() { throw DiskError(ECANCELED) }
+            pattern(expected, seed: report.seed, offset: pos)
+            var done = 0
+            while done < mib {
+                let n = read(fd, actual.baseAddress! + done, mib - done)
+                if n < 0 && errno == EINTR { continue }
+                guard n > 0 else { throw DiskError(EIO) }
+                done += n
+            }
+            guard memcmp(expected.baseAddress!, actual.baseAddress!, mib) == 0 else { throw DiskError(EINVAL) }
+        }
+        var current = stat()
+        guard fstatat(anchor, path, &current, AT_SYMLINK_NOFOLLOW) == 0,
+              current.st_dev == file.st_dev, current.st_ino == file.st_ino,
+              current.st_size == file.st_size, current.st_nlink == 1 else { throw DiskError(EINVAL) }
+        if stopped() { throw DiskError(ECANCELED) }
+        guard unlinkat(anchor, path, 0) == 0 else { throw DiskError() }
+    }
+    if !direct {
+        var opened = stat(), named = stat()
+        guard fstat(dir, &opened) == 0, fstatat(parent, report.folder, &named, AT_SYMLINK_NOFOLLOW) == 0,
+              opened.st_dev == named.st_dev, opened.st_ino == named.st_ino else { throw DiskError(EINVAL) }
+        if unlinkat(parent, report.folder, AT_REMOVEDIR) != 0 && errno != ENOTEMPTY { throw DiskError() }
     }
 }
