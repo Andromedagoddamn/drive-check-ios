@@ -218,6 +218,7 @@ final class Model: ObservableObject {
                     self.recordConnection("Повторное чтение · том проверен")
                     self.launch(waiting, url, verify: true)
                 } else {
+                    self.recordConnection("Внешняя папка проверена")
                     self.folders.removeAll { $0.path == url.path }
                     self.folders.insert(url, at: 0)
                     let id = volume.uuid ?? url.path

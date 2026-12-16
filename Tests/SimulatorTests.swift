@@ -112,3 +112,20 @@ extension SimulatorTests {
         XCTAssertEqual(chosen, folder)
     }
 }
+
+extension SimulatorTests {
+    @MainActor func testFolderDropGuards() {
+        let model = Model()
+        model.report = nil
+        XCTAssertTrue(model.acceptsFolder)
+        model.rejectDrop(code: nil)
+        XCTAssertNotNil(model.issue)
+        XCTAssertNil(model.selection)
+        model.report = Report(device: "sim", full: true, target: mib)
+        XCTAssertFalse(model.acceptsFolder)
+        model.report?.phase = .waiting
+        XCTAssertTrue(model.acceptsFolder)
+        model.report?.directFile = "DCIM/100APPLE/IMG_0001.bin"
+        XCTAssertFalse(model.acceptsFolder)
+    }
+}

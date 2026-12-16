@@ -75,6 +75,9 @@ struct Dashboard: View {
                         if !m.searching {
                             Text(m.discoveryAvailable ? "Автопоиск не нашёл диск." : "На этом устройстве автопоиск недоступен.")
                         }
+                        if UIDevice.current.userInterfaceIdiom == .pad && m.acceptsFolder {
+                            FolderDrop(model: m)
+                        }
                         if !m.discoveryAvailable {
                             Button {
                                 do {
@@ -96,6 +99,9 @@ struct Dashboard: View {
                         if m.discoveryAvailable || m.remembered {
                             Button("Повторить поиск") { Task { await m.retryDiscovery() } }.disabled(m.searching)
                         }
+                    }
+                    if UIDevice.current.userInterfaceIdiom == .pad && m.acceptsFolder && (m.report != nil || m.current != nil) {
+                        FolderDrop(model: m)
                     }
                     if m.report == nil {
                         if m.canRequestAccess {
@@ -178,11 +184,27 @@ struct Dashboard: View {
                     }.onDisappear { _ = rmdir(folder.path) }
                 }
             }
-            .fullScreenCover(isPresented: $picker) {
-                FolderPicker(selectFile: m.report?.directFile != nil) { url in
-                    picker = false
-                    if let url { m.select(url) } else { m.recordConnection("Выбор отменён") }
+            .onChange(of: picker) { _, shown in
+                if shown { m.recordConnection("Вызван системный выбор") }
+            }
+            .fileImporter(isPresented: $picker,
+                          allowedContentTypes: m.report?.directFile != nil ? [.data] : [.folder],
+                          allowsMultipleSelection: false) { result in
+                switch result {
+                case .success(let urls):
+                    guard let url = urls.first else {
+                        m.recordConnection("Система не вернула URL")
+                        m.issue = "Не получен доступ. Попробуйте перетащить папку из «Файлов»."
+                        return
+                    }
+                    m.recordConnection("Система вернула URL")
+                    m.select(url)
+                case .failure(let error):
+                    m.recordConnection("Ошибка диалога · \((error as NSError).code)")
+                    m.issue = error.localizedDescription
                 }
+            } onCancellation: {
+                m.recordConnection("Системный выбор отменён")
             }
             .alert("Удалить тестовые данные?", isPresented: $confirmClean) {
                 Button("Отмена", role: .cancel) {}
