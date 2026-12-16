@@ -103,6 +103,10 @@ final class Model: ObservableObject {
                 }
                 if let waiting {
                     guard self.report?.phase == .waiting else { return }
+                    guard waiting.matchesVolume(id: volume.uuid, size: volume.total) else {
+                        self.issue = "Выбран другой том. Подключите исходный накопитель."
+                        return
+                    }
                     guard found else { self.issue = "Выберите исходную папку на диске."; return }
                     self.launch(waiting, url, verify: true)
                 } else {
@@ -162,14 +166,18 @@ final class Model: ObservableObject {
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         let device = "\(version) (\(build)) · \(model) · \(ProcessInfo.processInfo.operatingSystemVersionString)"
-        let r = Report(device: device, full: full, target: target)
+        var r = Report(device: device, full: full, target: target)
+        if let selection, currentID != selection.path { r.volumeID = currentID }
+        r.volumeSize = current?.total
         history.insert(r, at: 0)
+        if history.count > 100 { history.removeLast(history.count - 100) }
+        let initialReport = r
         if let storage {
             let token = StopFlag()
             flag = token
             receive(r)
             DispatchQueue.global(qos: .userInitiated).async {
-                let result = directRun(r, storage: storage, token: token) { value in
+                let result = directRun(initialReport, storage: storage, token: token) { value in
                     DispatchQueue.main.async { self.receive(value) }
                 }
                 DispatchQueue.main.async { self.receive(result) }

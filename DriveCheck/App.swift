@@ -17,7 +17,7 @@ func volume(_ n: Int) -> String {
 
 extension Report {
     @MainActor func copyToPasteboard() {
-        copy { UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: $0]], options: [.localOnly: true]) }
+        copy { UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: $0]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)]) }
     }
 }
 
@@ -56,7 +56,7 @@ struct Dashboard: View {
                             Text("Полный").tag(true)
                         }.pickerStyle(.segmented)
                         Text("Будет записано \(m.target / mib) МиБ").font(.headline)
-                        Text(m.target == 0 ? "Недостаточно места с учётом запаса 64 МиБ." : m.full ? "Оставим минимум 64 МиБ. Используйте пустой диск без важных файлов. Поддельный накопитель может повредить уже записанные данные." : "Проверим запись и чтение 256 МиБ. Тест не подтверждает полную ёмкость.")
+                        Text(m.target == 0 ? "Недостаточно места с учётом запаса 64 МиБ." : m.full ? "Резерв от 64 МиБ до 1 ГиБ. Используйте пустой диск без важных файлов. Поддельный накопитель может повредить уже записанные данные." : "Проверим запись и чтение 256 МиБ. Тест не подтверждает полную ёмкость.")
                         Button("Выбрать другую папку") { picker = true }
                     } else if let disk = m.current {
                         Label(disk.name, systemImage: "externaldrive").font(.title2.bold())
@@ -131,6 +131,9 @@ struct Dashboard: View {
                     List(m.history, id: \.folder) { r in
                         VStack(alignment: .leading, spacing: 12) {
                             Text(r.log).font(.footnote.monospaced())
+                            if r.trace != nil {
+                                DisclosureGroup("График и карта") { DiagnosticsView(report: r) }
+                            }
                             CopyLog(report: r)
                         }
                     }.navigationTitle("Журнал").toolbar { Button("Готово") { history = false } }
@@ -141,7 +144,8 @@ struct Dashboard: View {
                     List {
                         Text("Если диска нет в «Обзоре», проверьте кабель, питание и доступ в приложении «Файлы». Выбирайте сам накопитель или папку на нём, без облачных хранилищ.")
                         Text("Во время теста держите DriveCheck открытым. Скорость включает обработку данных. Полный тест проверяет только записанную область.")
-                        Text("Файлы остаются на диске. После проверки удалите только указанную тестовую папку через «Файлы».")
+                        Text("Просадка отмечается, если четыре из пяти замеров ниже 60% устойчивой скорости. Причиной могут быть кэш, нагрев или подключение. Карта показывает смещения в тестовых файлах, а не физические секторы.")
+                        Text("Файлы остаются на диске. После проверки удалите только созданный тестом файл или папку через «Файлы».")
                     }.navigationTitle("Как проверить диск").toolbar { Button("Готово") { help = false } }
                 }.presentationDetents([.medium, .large])
             }
@@ -149,19 +153,20 @@ struct Dashboard: View {
     }
 
     @ViewBuilder func result(_ r: Report) -> some View {
-        Text(r.phase.rawValue).font(.title2.bold())
+        Text(r.verdict).font(.title2.bold())
         if r.phase.running {
             let writing = r.phase == .writing
             let count = writing ? r.written : r.read
             let rate = writing ? r.writeRate : r.readRate
             ProgressView(value: Double(count), total: Double(r.target))
-            Text("\(volume(count)) из \(volume(r.target)) · \(count * 100 / r.target)%")
+            Text("\(volume(count)) из \(volume(r.target)) · \(Int(Double(count) / Double(r.target) * 100))%")
             Text(rate > 0 ? "До конца этапа ≈ \(Duration.seconds(Double(r.target-count)/rate).formatted(.time(pattern: .hourMinuteSecond)))" : "Оцениваем время…")
             Text(m.stopping ? "Ждём завершения операции диска. Не отключайте его." : "Оставьте приложение открытым.").foregroundStyle(.secondary)
         }
         if r.phase == .waiting {
             Text("Запись завершена. Безопасно извлеките диск в «Файлах», подключите снова и выберите ту же папку. Так мы перечитаем данные после переподключения.")
         }
+        DiagnosticsView(report: r).id(r.folder)
         LabeledContent("Записано", value: volume(r.written))
         LabeledContent("Прочитано", value: volume(r.read))
         LabeledContent("Проверено", value: volume(r.verified)).bold()

@@ -24,6 +24,11 @@ struct Report: Codable {
     var phase = Phase.writing
     var written = 0, read = 0, verified = 0
     var writeTime = 0.0, readTime = 0.0
+    var trace: WriteTrace?
+    var map: BlockMap?
+    var reread: Bool?
+    var volumeID: String?
+    var volumeSize: Int?
     var directFile: String?
     var mismatches: Int?
     var cacheUnavailable: Bool?
@@ -37,6 +42,7 @@ struct Report: Codable {
     var log: String {
         """
         DriveCheck \(device)
+        \(analysisLog)
         \(full ? "Полный" : "Быстрый") · план \(target) байт
         \(events.joined(separator: "\n"))
         Записано \(written) · прочитано \(read) · проверено \(verified) байт
@@ -46,7 +52,9 @@ struct Report: Codable {
     }
     func copy(to sink: (String) -> Void) { sink(log) }
     static func plan(free: Int, full: Bool) -> Int {
-        let available = max(0, free - 64 * mib)
+        guard free > 0 else { return 0 }
+        let reserve = full ? min(1024 * mib, max(64 * mib, free / 100)) : 64 * mib
+        let available = max(0, free - reserve)
         return full ? available / mib * mib : (available >= 256 * mib ? 256 * mib : 0)
     }
 }
@@ -95,11 +103,17 @@ struct Engine {
             return r
         }
         r.mismatches = 0
+        r.reread = verify
+        r.map = BlockMap(target: r.target, chunk: chunk)
+        if !verify { r.trace = WriteTrace(); r.directFile = nil }
         if verify { r.read = 0; r.verified = 0; r.readTime = 0 }
         var start = ProcessInfo.processInfo.systemUptime
         func tick() {
             let time = ProcessInfo.processInfo.systemUptime - start
-            if r.phase == .writing { r.writeTime = time }
+            if r.phase == .writing {
+                r.writeTime = time
+                let bytes = r.written; r.trace?.record(bytes: bytes, time: time)
+            }
             if r.phase == .reading { r.readTime = time }
         }
         let expected = UnsafeMutableRawBufferPointer.allocate(byteCount: mib, alignment: 16)
@@ -111,7 +125,6 @@ struct Engine {
             if stopped() { throw DiskError(ECANCELED) }
             if singleFile {
                 guard !verify, !r.full, r.target <= chunk else { throw DiskError(EINVAL) }
-                r.directFile = root.pathComponents.suffix(3).joined(separator: "/")
             } else {
                 let parent = root.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) }
                 guard parent >= 0 else { throw DiskError() }
@@ -126,17 +139,31 @@ struct Engine {
                 r.mark(writing ? .writing : .reading)
                 update(r)
                 var last = start
-                for base in stride(from: 0, to: r.target, by: chunk) {
+                files: for base in stride(from: 0, to: r.target, by: chunk) {
                     if stopped() { throw DiskError(ECANCELED) }
                     if writing && !singleFile { try validateDirectory(dir, r.target - base) }
+                    let fileEnd = min(base + chunk, r.target)
                     let name = "block-\(base / chunk).bin"
                     let flags = O_NOFOLLOW | (writing ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY | O_NONBLOCK)
                     var fd = singleFile
                         ? root.withUnsafeFileSystemRepresentation { open($0!, flags, mode_t(0o600)) }
                         : openat(dir, name, flags, mode_t(0o600))
+                    if fd < 0 && !writing && !singleFile && errno == ENOENT {
+                        try validateDirectory(dir, 0)
+                        r.map?.missing(from: base, to: fileEnd)
+                        continue files
+                    }
                     guard fd >= 0 else { throw DiskError() }
                     defer { if fd >= 0 { close(fd) } }
-                    if singleFile && writing { try validateDirectory(fd, r.target) }
+                    if singleFile && writing {
+                        r.directFile = root.pathComponents.suffix(3).joined(separator: "/")
+                        try validateDirectory(fd, r.target)
+                    }
+                    if !writing {
+                        var info = stat()
+                        guard fstat(fd, &info) == 0 else { throw DiskError() }
+                        guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else { throw DiskError(EINVAL) }
+                    }
                     #if !os(Linux)
                     if fcntl(fd, F_NOCACHE, 1) == -1 && r.cacheUnavailable != true {
                         r.cacheUnavailable = true
@@ -150,7 +177,7 @@ struct Engine {
                         }
                     }
                     #endif
-                    for pos in stride(from: base, to: min(base + chunk, r.target), by: mib) {
+                    for pos in stride(from: base, to: fileEnd, by: mib) {
                         if stopped() { throw DiskError(ECANCELED) }
                         try checkIO()
                         pattern(expected, seed: r.seed, offset: pos)
@@ -163,24 +190,28 @@ struct Engine {
                             if n < 0 { throw DiskError() }
                             if n == 0 {
                                 if writing { throw DiskError(EIO) }
-                                tick()
-                                r.mark(.damaged, "EOF @ \(pos + done)")
-                                return r
+                                r.map?.missing(from: pos + done, to: fileEnd)
+                                if r.events.count < 32 { r.mark(.reading, "EOF @ \(pos + done)") }
+                                break
                             }
                             done += n
                             if writing { r.written += n } else { r.read += n }
                         }
                         if !writing {
-                            if memcmp(expected.baseAddress!, actual.baseAddress!, mib) == 0 {
-                                r.verified += mib
+                            if memcmp(expected.baseAddress!, actual.baseAddress!, done) == 0 {
+                                r.verified += done
+                                r.map?.record(at: pos, length: done)
                             } else {
                                 var count = 0
                                 var first = 0
-                                for i in 0..<mib where expected[i] != actual[i] {
+                                var final = 0
+                                for i in 0..<done where expected[i] != actual[i] {
                                     if count == 0 { first = pos + i }
+                                    final = pos + i
                                     count += 1
                                 }
-                                r.verified += mib - count
+                                r.verified += done - count
+                                r.map?.record(at: pos, length: done, wrong: count, first: first, last: final)
                                 r.mismatches = (r.mismatches ?? 0) + count
                                 if r.events.count < 32 {
                                     r.mark(.reading, "Первое отличие @ \(first), в блоке \(count) байт")
@@ -189,8 +220,9 @@ struct Engine {
                                 }
                             }
                         }
+                        if done < mib { break }
                         let now = ProcessInfo.processInfo.systemUptime
-                        if now - last >= 0.2 { tick(); update(r); last = now }
+                        if now - last >= 0.25 { tick(); update(r); last = now }
                     }
                     if writing && fsync(fd) != 0 { throw DiskError() }
                     let result = close(fd)
@@ -198,6 +230,11 @@ struct Engine {
                     if result != 0 { throw DiskError() }
                 }
                 tick()
+                if writing {
+                    let bytes = r.written, elapsed = r.writeTime
+                    r.trace?.record(bytes: bytes, time: elapsed, final: true)
+                    update(r)
+                }
                 if stopped() { throw DiskError(ECANCELED) }
                 if writing && !singleFile && (r.full || r.cacheUnavailable == true) { r.mark(.waiting); return r }
             }

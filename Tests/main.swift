@@ -58,7 +58,7 @@ try handle.truncate(atOffset: 1024)
 try handle.close()
 let short = truncated.run(fresh, root: root, verify: true)
 try check(short, .damaged)
-precondition(short.verified == 2*mib && short.read == 2*mib+1024)
+precondition(short.verified == 4*mib+1024 && short.read == 4*mib+1024)
 try check(truncated.run(fresh, root: dir, verify: true), .failed)
 let link = freshDir.appendingPathComponent("block-0.bin")
 try fm.removeItem(at: link)
@@ -101,3 +101,39 @@ precondition(directResult.phase == .passed && directResult.verified == direct.ta
 precondition(directResult.directFile?.hasSuffix("IMG_0001.BIN") == true)
 let collision = truncated.run(direct, root: directURL, singleFile: true)
 precondition(collision.phase == .failed && collision.written == 0)
+precondition(collision.directFile == nil)
+precondition(two.map?.cells[0].first == 17 && two.map?.cells[1].first == mib + 9)
+precondition(short.map?.cells[2].missing == mib - 1024 && short.map?.cells[4].checked == mib)
+precondition(quick.verdict.contains("Предварительно") || quick.reread == true)
+let lost = truncated.run(input(), root: root)
+try fm.removeItem(at: root.appendingPathComponent(lost.folder).appendingPathComponent("block-1.bin"))
+let partial = truncated.run(lost, root: root, verify: true)
+precondition(partial.phase == .damaged && partial.verified == 4*mib && partial.map?.cells[3].missing == mib)
+try check(partial, .damaged)
+func trace(_ rates: [Int]) -> WriteTrace {
+    var series = WriteTrace()
+    var total = 0
+    for (index, rate) in rates.enumerated() {
+        total += rate * mib
+        series.record(bytes: total, time: Double(index + 1))
+    }
+    return series
+}
+let steady = Array(repeating: 100, count: 10)
+precondition(trace(steady + [5] + steady).drop == nil)
+precondition(trace([100,100,10,10]).drop == nil)
+let drop = trace(steady + [10,11,10,9,10]).drop
+precondition(drop?.percent == 90 && drop?.offset == 1000*mib)
+let long = trace(Array(repeating: 20, count: 10000))
+precondition(long.points.count <= 240 && long.points.allSatisfy { $0.rate == Double(20*mib) } && long.drop == nil)
+print("Trace, drop, collision, sparse damage and missing file OK")
+var identity = input()
+identity.volumeID = "card-a"
+identity.volumeSize = 512*mib
+precondition(identity.matchesVolume(id: "card-a", size: 512*mib))
+precondition(!identity.matchesVolume(id: "card-b", size: 512*mib))
+precondition(!identity.matchesVolume(id: "card-a", size: 256*mib))
+precondition(Report.plan(free: 200*1024*mib, full: true) == 199*1024*mib)
+let oldData = try JSONSerialization.jsonObject(with: JSONEncoder().encode(quick)) as! [String:Any]
+let legacy = try JSONDecoder().decode(Report.self, from: JSONSerialization.data(withJSONObject: oldData.filter { !["map","trace","reread"].contains($0.key) }))
+precondition(legacy.map == nil && legacy.trace == nil && legacy.phase == .passed)

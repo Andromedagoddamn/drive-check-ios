@@ -73,7 +73,7 @@ func coordinatedRun(_ input: Report, url: URL, verify: Bool, device: dev_t?,
     let access: (URL) -> Void = { location in
         do {
             let volume = try ExternalVolume(location, writing: !verify)
-            guard verify || volume.device == device else { throw DiskError(ENODEV) }
+            guard input.matchesVolume(id: volume.uuid, size: volume.total), verify || volume.device == device else { throw DiskError(ENODEV) }
             let engine = Engine(stopped: { token.stopped }, update: update,
                                 validateDirectory: volume.validate)
             result = engine.run(input, root: location, verify: verify)
