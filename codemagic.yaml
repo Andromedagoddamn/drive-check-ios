@@ -28,6 +28,11 @@ workflows:
           set -euo pipefail
           device=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for k,ds in json.load(sys.stdin)["devices"].items() if "iOS" in k for d in ds if "iPhone" in d["name"]))')
           xcodebuild test -project DriveCheck.xcodeproj -scheme DriveCheck -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO -derivedDataPath build
+      - name: iPad simulator tests
+        script: |
+          set -euo pipefail
+          ipad=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for k,ds in json.load(sys.stdin)["devices"].items() if "iOS" in k for d in ds if "iPad" in d["name"]))')
+          xcodebuild test -project DriveCheck.xcodeproj -scheme DriveCheck -destination "platform=iOS Simulator,id=$ipad" -parallel-testing-enabled NO -derivedDataPath build
     artifacts:
       - DriveCheck-*.ipa
       - build/Logs/Test/*.xcresult

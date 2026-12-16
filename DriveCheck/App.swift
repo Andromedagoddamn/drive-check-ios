@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import UniformTypeIdentifiers
 import UIKit
 
@@ -36,6 +37,7 @@ struct CopyLog: View {
 
 struct Dashboard: View {
     @ObservedObject var m: Model
+    @Environment(\.scenePhase) private var scenePhase
     private let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
     @State private var picker = false
     @State private var help = false
@@ -59,6 +61,7 @@ struct Dashboard: View {
                         }.pickerStyle(.segmented)
                         Text("Будет записано \(m.target / mib) МиБ").font(.headline)
                         Text(m.target == 0 ? "Недостаточно места с учётом запаса 64 МиБ." : m.full ? "Резерв от 64 МиБ до 1 ГиБ. Используйте пустой диск без важных файлов. Поддельный накопитель может повредить уже записанные данные." : "Проверим запись и чтение 256 МиБ. Тест не подтверждает полную ёмкость.")
+                        Button("Запомнить эту папку на устройстве") { m.rememberSelection() }
                         Button("Выбрать другую папку") { picker = true }
                     } else if let disk = m.current {
                         Label(disk.name, systemImage: "externaldrive").font(.title2.bold())
@@ -71,7 +74,27 @@ struct Dashboard: View {
                     } else {
                         Image(systemName: "sdcard").font(.largeTitle).foregroundStyle(accent)
                         Text("Проверить карту или диск").font(.title2.bold())
-                        Text("Подключите накопитель или выберите папку кнопкой слева внизу.").foregroundStyle(.secondary)
+                        if !m.searching {
+                            Text(m.discoveryAvailable ? "Автопоиск не нашёл диск." : "На этом устройстве автопоиск недоступен.")
+                            if m.discoveryAvailable && m.authorization == .notDetermined {
+                                Button("Разрешить доступ к накопителям") {
+                                    Task { await m.retryDiscovery(requestAccess: true) }
+                                }
+                            } else if m.discoveryAvailable && m.authorization == .denied {
+                                Button("Открыть настройки доступа") {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                                }
+                            }
+                        }
+                        Button { picker = true } label: {
+                            Label("Выбрать папку на диске", systemImage: "folder.badge.plus")
+                        }.buttonStyle(.borderedProminent).foregroundStyle(.black)
+                        Text("В «Файлах» откройте «Обзор» → накопитель. Если «Открыть» неактивно, создайте на диске папку DriveCheck, войдите в неё и нажмите «Открыть».").font(.subheadline)
+                        Text("Если накопителя нет и в «Файлах», проверьте подключение и питание USB-хаба.").font(.footnote).foregroundStyle(.secondary)
+                        Button("Повторить поиск") { Task { await m.retryDiscovery() } }.disabled(m.searching)
+                    }
+                    if m.remembered && m.report == nil {
+                        Button("Забыть сохранённую папку") { m.forgetSelection() }.foregroundStyle(.secondary)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(22)
@@ -106,20 +129,18 @@ struct Dashboard: View {
                 }.buttonStyle(DriveButton()).frame(maxWidth: 620).padding()
                     .frame(maxWidth: .infinity).background(.bar)
             }
-            .task {
-                m.observeDisks()
-                for _ in 0..<10 {
-                    if !m.drives.isEmpty || m.report != nil { break }
-                    await m.refresh()
-                    do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
-                }
-                m.searching = false
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                if !picker && !confirm { await m.retryDiscovery() }
                 while !Task.isCancelled {
-                    if !confirm && !picker { await m.refresh() }
-                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    if !confirm && !picker && !m.searching {
+                        m.observeDisks()
+                        await m.refresh()
+                    }
                 }
             }
-            .sheet(isPresented: $picker) {
+            .fullScreenCover(isPresented: $picker) {
                 FolderPicker { url in
                     picker = false
                     if let url { m.select(url) }

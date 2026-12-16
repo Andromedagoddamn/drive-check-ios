@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import XCTest
 import UIKit
 @testable import DriveCheck
@@ -51,5 +52,24 @@ extension SimulatorTests {
         XCTAssertFalse(model.full)
         XCTAssertNotNil(model.issue)
         XCTAssertNil(model.report)
+    }
+}
+
+extension SimulatorTests {
+    @MainActor func testFolderPickerFallback() {
+        var cancelled = false
+        let picker = FolderPicker { url in cancelled = url == nil }
+        let controller = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        picker.makeCoordinator().documentPickerWasCancelled(controller)
+        XCTAssertTrue(cancelled)
+    }
+
+    @MainActor func testEmptyDiscoveryCanRetry() async {
+        let model = Model()
+        model.report = nil
+        await model.retryDiscovery()
+        XCTAssertFalse(model.searching)
+        XCTAssertNil(model.report)
+        XCTAssertFalse(model.selecting)
     }
 }

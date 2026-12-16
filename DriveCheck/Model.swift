@@ -22,6 +22,10 @@ final class Model: ObservableObject {
     @Published var currentID = "" { didSet { if oldValue != currentID { full = false } } }
     @Published var selecting = false
     @Published var searching = true
+    @Published var discoveryAvailable = false
+    @Published var authorization = AVAuthorizationStatus.notDetermined
+    @Published var remembered = UserDefaults.standard.data(forKey: "driveFolder") != nil
+    private var session: AVExternalStorageDeviceDiscoverySession?
     private var observation: NSKeyValueObservation?
     var current: DriveChoice? { drives.first { $0.id == currentID } }
     var selection: URL? { current?.url }
@@ -32,10 +36,56 @@ final class Model: ObservableObject {
     private var revision = 0
 
     func observeDisks() {
-        guard observation == nil, AVExternalStorageDeviceDiscoverySession.isSupported else { return }
-        observation = AVExternalStorageDeviceDiscoverySession.shared?.observe(\.externalStorageDevices, options: [.new]) { [weak self] _, _ in
+        let supported = AVExternalStorageDeviceDiscoverySession.isSupported
+        if supported && session == nil { session = AVExternalStorageDeviceDiscoverySession.shared }
+        discoveryAvailable = supported && session != nil
+        if supported { authorization = AVExternalStorageDevice.authorizationStatus }
+        guard observation == nil else { return }
+        observation = session?.observe(\.externalStorageDevices, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in await self?.refresh() }
         }
+    }
+
+    func retryDiscovery(requestAccess: Bool = false) async {
+        guard report == nil, !selecting else { return }
+        searching = true
+        defer { searching = false }
+        observeDisks()
+        if requestAccess && discoveryAvailable && authorization == .notDetermined {
+            _ = await AVExternalStorageDevice.requestAccess()
+            observeDisks()
+        }
+        if remembered, let data = UserDefaults.standard.data(forKey: "driveFolder") {
+            let restored = await Task.detached(priority: .utility) { () -> URL? in
+                var stale = false
+                return try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
+            }.value
+            if remembered, let restored, !folders.contains(where: { $0.path == restored.path }) {
+                folders.append(restored)
+            }
+        }
+        for _ in 0..<8 {
+            guard !Task.isCancelled, report == nil, !selecting else { return }
+            await refresh()
+            if !drives.isEmpty { break }
+            do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+        }
+    }
+
+    func rememberSelection() {
+        guard let url = selection else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try url.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
+            UserDefaults.standard.set(data, forKey: "driveFolder")
+            remembered = true
+        } catch { issue = "Система не разрешила сохранить доступ к папке." }
+    }
+
+    func forgetSelection() {
+        UserDefaults.standard.removeObject(forKey: "driveFolder")
+        remembered = false
     }
 
     func refresh() async {
@@ -275,6 +325,6 @@ final class Model: ObservableObject {
         report = nil
         full = false
         searching = drives.isEmpty
-        Task { await refresh(); searching = false }
+        Task { await retryDiscovery() }
     }
 }
