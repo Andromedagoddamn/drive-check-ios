@@ -179,8 +179,16 @@ func directRun(_ report: Report, storage: AVExternalStorageDevice, token: StopFl
             guard fs.f_bsize > 0, fs.f_bavail >= UInt64(remaining + 64 * mib) / UInt64(fs.f_bsize)
             else { throw DiskError(ENOSPC) }
         })
-        let completed = engine.run(report, root: file, singleFile: true)
-        if completed.phase == .passed { retainFile(file) }
+        var completed = engine.run(report, root: file, singleFile: true)
+        if completed.directFile != nil, let volume = try? ExternalVolume(file, writing: false, file: true) {
+            completed.fileVolumeID = volume.uuid
+            completed.fileVolumeSize = volume.total
+        }
+        if completed.directFile != nil && completed.fileVolumeID == nil && completed.fileVolumeSize == nil {
+            if completed.phase == .waiting {
+                completed.mark(.failed, "Система не предоставила идентификатор или размер тома для повторной сверки.")
+            }
+        } else if completed.phase == .passed { retainFile(file) }
         return completed
     } catch let failure as DiskError {
         result.mark(failure.phase, failure.message + ". Можно выбрать папку вручную.")
@@ -191,11 +199,12 @@ func directRun(_ report: Report, storage: AVExternalStorageDevice, token: StopFl
 }
 
 struct FolderPicker: UIViewControllerRepresentable {
+    var selectFile = false
     let finish: (URL?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(finish) }
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: selectFile ? [.data] : [.folder], asCopy: false)
         picker.delegate = context.coordinator
         return picker
     }

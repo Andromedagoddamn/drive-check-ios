@@ -45,7 +45,7 @@ struct TraceChart: View {
                 Text(trace.statistics).font(.caption).foregroundStyle(.secondary)
                 Text(trace.summary(elapsed: elapsed, running: running))
                     .font(.footnote).foregroundStyle(trace.drop == nil ? Color.secondary : Color.orange)
-                if let drop = trace.drop {
+                if let drop = trace.latestEvent {
                     Text("После \(volume(drop.offset)) · \(speed(drop.before)) → \(speed(drop.after))").font(.caption)
                 }
             }

@@ -17,8 +17,8 @@ struct ExternalVolume {
         var errorDescription: String? { rawValue }
     }
 
-    init(_ url: URL, writing: Bool) throws {
-        let fd = url.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) }
+    init(_ url: URL, writing: Bool, file: Bool = false) throws {
+        let fd = url.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | (file ? O_NONBLOCK : O_DIRECTORY) | O_NOFOLLOW) }
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         defer { close(fd) }
         var home = stat()
@@ -72,11 +72,12 @@ func coordinatedRun(_ input: Report, url: URL, verify: Bool, device: dev_t?,
     defer { token.unregister() }
     let access: (URL) -> Void = { location in
         do {
-            let volume = try ExternalVolume(location, writing: !verify)
+            let single = verify && input.directFile != nil
+            let volume = try ExternalVolume(location, writing: !verify, file: single)
             guard input.matchesVolume(id: volume.uuid, size: volume.total), verify || volume.device == device else { throw DiskError(ENODEV) }
             let engine = Engine(stopped: { token.stopped }, update: update,
                                 validateDirectory: volume.validate)
-            result = engine.run(input, root: location, verify: verify)
+            result = engine.run(input, root: location, verify: verify, singleFile: single)
         } catch {
             result.mark(.failed, error is DiskError ? "Диск изменился. Выберите папку заново." : error.localizedDescription)
         }

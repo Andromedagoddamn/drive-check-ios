@@ -34,6 +34,9 @@ struct Report: Codable {
     var volumeSize: Int?
     var directFile: String?
     var mismatches: Int?
+    var excessBytes: Int?
+    var fileVolumeID: String?
+    var fileVolumeSize: Int?
     var cacheUnavailable: Bool?
     var events = [String]()
     var writeRate: Double { Double(written) / max(writeTime, 0.001) }
@@ -95,6 +98,12 @@ struct Engine {
     var stopped: () -> Bool
     var update: (Report) -> Void
     var validateDirectory: (Int32, Int) throws -> Void = { _, _ in }
+    var cacheError: (Int32) -> Int32? = { fd in
+        #if !os(Linux)
+        if fcntl(fd, F_NOCACHE, 1) == -1 { return errno }
+        #endif
+        return nil
+    }
     var checkIO: () throws -> Void = {}
 
     func run(_ initial: Report, root: URL, verify: Bool = false, singleFile: Bool = false) -> Report {
@@ -106,6 +115,7 @@ struct Engine {
             return r
         }
         r.mismatches = 0
+        r.excessBytes = 0
         r.reread = verify
         r.readTrace = WriteTrace()
         r.map = BlockMap(target: r.target, chunk: chunk)
@@ -132,7 +142,7 @@ struct Engine {
             defer { if dir >= 0 { close(dir) } }
             if stopped() { throw DiskError(ECANCELED) }
             if singleFile {
-                guard !verify, !r.full, r.target <= chunk else { throw DiskError(EINVAL) }
+                guard !r.full, r.target <= chunk, !verify || r.matchesFile(root) else { throw DiskError(EINVAL) }
             } else {
                 let parent = root.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) }
                 guard parent >= 0 else { throw DiskError() }
@@ -144,7 +154,7 @@ struct Engine {
             }
             for writing in (verify ? [false] : [true, false]) {
                 start = ProcessInfo.processInfo.systemUptime
-                r.mark(writing ? .writing : .reading)
+                r.mark(writing ? .writing : .reading, verify ? "Повторная сверка с начала файла" : "")
                 update(r)
                 var last = start
                 files: for base in stride(from: 0, to: r.target, by: chunk) {
@@ -172,10 +182,9 @@ struct Engine {
                         guard fstat(fd, &info) == 0 else { throw DiskError() }
                         guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFREG) else { throw DiskError(EINVAL) }
                     }
-                    #if !os(Linux)
-                    if fcntl(fd, F_NOCACHE, 1) == -1 && r.cacheUnavailable != true {
+                    if let code = cacheError(fd), r.cacheUnavailable != true {
                         r.cacheUnavailable = true
-                        r.mark(r.phase, "Кэш не отключён, POSIX \(errno). Скорость может быть завышена.")
+                        r.mark(r.phase, "Кэш не отключён, POSIX \(code). Скорость может быть завышена.")
                         if !writing && !verify && !singleFile {
                             r.read = 0
                             r.verified = 0
@@ -184,7 +193,6 @@ struct Engine {
                             return r
                         }
                     }
-                    #endif
                     for pos in stride(from: base, to: fileEnd, by: mib) {
                         if stopped() { throw DiskError(ECANCELED) }
                         try checkIO()
@@ -234,6 +242,20 @@ struct Engine {
                         let now = ProcessInfo.processInfo.systemUptime
                         if now - last >= 0.25 { tick(); update(r); last = now }
                     }
+                    if !writing {
+                        var finalInfo = stat()
+                        guard fstat(fd, &finalInfo) == 0 else { throw DiskError() }
+                        let expectedSize = fileEnd - base
+                        if finalInfo.st_size > expectedSize {
+                            let extra = Int(finalInfo.st_size) - expectedSize
+                            let sum = (r.excessBytes ?? 0).addingReportingOverflow(extra)
+                            r.excessBytes = sum.overflow ? Int.max : sum.partialValue
+                            if r.events.count < 32 { r.mark(.reading, "Лишние байты @ \(fileEnd): \(extra)") }
+                        } else if finalInfo.st_size < expectedSize && r.read >= fileEnd {
+                            r.mark(.damaged, "Размер изменён при чтении")
+                            return r
+                        }
+                    }
                     if writing && fsync(fd) != 0 { throw DiskError() }
                     let result = close(fd)
                     fd = -1
@@ -251,7 +273,11 @@ struct Engine {
                 if stopped() { throw DiskError(ECANCELED) }
                 if writing && !singleFile && (r.full || r.cacheUnavailable == true) { r.mark(.waiting); return r }
             }
-            r.mark(r.verified == r.target ? .passed : .damaged)
+            if singleFile && !verify && r.cacheUnavailable == true && r.verified == r.target && r.excessBytes == 0 {
+                r.mark(.waiting, "Кэш не отключён. Переподключите диск и выберите тестовый файл для повторного чтения.")
+            } else {
+                r.mark(r.verified == r.target && r.excessBytes == 0 ? .passed : .damaged)
+            }
         } catch let e as DiskError {
             tick()
             let gone = root.withUnsafeFileSystemRepresentation { access($0!, F_OK) != 0 && errno == ENOENT }

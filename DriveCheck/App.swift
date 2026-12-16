@@ -76,15 +76,6 @@ struct Dashboard: View {
                         Text("Проверить карту или диск").font(.title2.bold())
                         if !m.searching {
                             Text(m.discoveryAvailable ? "Автопоиск не нашёл диск." : "На этом устройстве автопоиск недоступен.")
-                            if m.discoveryAvailable && m.authorization == .notDetermined {
-                                Button("Разрешить доступ к накопителям") {
-                                    Task { await m.retryDiscovery(requestAccess: true) }
-                                }
-                            } else if m.discoveryAvailable && m.authorization == .denied {
-                                Button("Открыть настройки доступа") {
-                                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                                }
-                            }
                         }
                         Button { picker = true } label: {
                             Label("Выбрать папку на диске", systemImage: "folder.badge.plus")
@@ -92,6 +83,26 @@ struct Dashboard: View {
                         Text("В «Файлах» откройте «Обзор» → накопитель. Если «Открыть» неактивно, создайте на диске папку DriveCheck, войдите в неё и нажмите «Открыть».").font(.subheadline)
                         Text("Если накопителя нет и в «Файлах», проверьте подключение и питание USB-хаба.").font(.footnote).foregroundStyle(.secondary)
                         Button("Повторить поиск") { Task { await m.retryDiscovery() } }.disabled(m.searching)
+                    }
+                    if m.report == nil {
+                        if m.canRequestAccess {
+                            Button("Разрешить доступ к накопителям") {
+                                Task { await m.retryDiscovery(requestAccess: true) }
+                            }.buttonStyle(.bordered)
+                        } else if m.discoveryAvailable && m.authorization == .denied {
+                            Button("Открыть настройки доступа") {
+                                if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                            }
+                        } else if m.authorization == .restricted {
+                            Text("Система ограничила доступ. Выберите папку через «Файлы».")
+                        }
+                        DisclosureGroup("Диагностика подключения") {
+                            Text(m.connectionLog).font(.caption.monospaced()).textSelection(.enabled)
+                            Button("Скопировать диагностику") {
+                                UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: m.connectionLog]],
+                                    options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
+                            }
+                        }
                     }
                     if m.remembered && m.report == nil {
                         Button("Забыть сохранённую папку") { m.forgetSelection() }.foregroundStyle(.secondary)
@@ -118,7 +129,7 @@ struct Dashboard: View {
                     } else if m.selecting { ProgressView("Проверяем расположение…") }
                     else if let r = m.report {
                         if r.phase == .waiting {
-                            Button("Выбрать диск для чтения") { picker = true }
+                            Button(r.directFile == nil ? "Выбрать папку для чтения" : "Выбрать файл для чтения") { picker = true }
                             Button("Стоп", role: .destructive) { m.stop() }
                         } else if r.phase.running {
                             Button(m.stopping ? "Остановка…" : "Стоп", role: .destructive) { m.stop() }.disabled(m.stopping)
@@ -128,6 +139,9 @@ struct Dashboard: View {
                     }
                 }.buttonStyle(DriveButton()).frame(maxWidth: 620).padding()
                     .frame(maxWidth: .infinity).background(.bar)
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { m.backgrounded() }
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
@@ -141,9 +155,9 @@ struct Dashboard: View {
                 }
             }
             .fullScreenCover(isPresented: $picker) {
-                FolderPicker { url in
+                FolderPicker(selectFile: m.report?.directFile != nil) { url in
                     picker = false
-                    if let url { m.select(url) }
+                    if let url { m.select(url) } else { m.recordConnection("Выбор отменён") }
                 }
             }
             .alert("Удалить тестовые данные?", isPresented: $confirmClean) {
@@ -215,7 +229,8 @@ struct Dashboard: View {
             Text(m.stopping ? "Ждём завершения операции диска. Не отключайте его." : "Оставьте приложение открытым.").foregroundStyle(.secondary)
         }
         if r.phase == .waiting {
-            Text("Запись завершена. Безопасно извлеките диск в «Файлах», подключите снова и выберите ту же папку. Так мы перечитаем данные после переподключения.")
+            Text("Безопасно извлеките диск в «Файлах» и подключите снова. " + (r.directFile == nil ? "Выберите исходную папку." : "Выберите указанный ниже файл в DCIM."))
+            Text("Повторное чтение начнётся с нуля, без новой записи.").font(.footnote)
         }
         DiagnosticsView(report: r).id(r.folder)
         LabeledContent("Записано", value: volume(r.written))
@@ -223,6 +238,8 @@ struct Dashboard: View {
         LabeledContent("Проверено", value: volume(r.verified)).bold()
         LabeledContent("Запись", value: speed(r.writeRate))
         LabeledContent("Чтение", value: speed(r.readRate))
+        if let extra = r.excessBytes, extra > 0 { Text("Лишних байт в файлах: \(extra)").foregroundStyle(.orange) }
+        if r.phase == .interrupted { Text("Проверка прервана. Перед новой проверкой проверьте оставшиеся файлы.") }
         if let count = r.mismatches, count > 0 {
             Text("Обнаружены отличия: \(count) байт").foregroundStyle(.orange)
         }
@@ -242,6 +259,10 @@ struct Dashboard: View {
                 Text("Тестовый файл: \(file)").font(.footnote).textSelection(.enabled)
             } else if r.written > 0 {
                 Text("Тестовая папка: \(r.folder)").font(.footnote).textSelection(.enabled)
+            }
+            if r.phase == .passed && r.cleaned != true && !m.cleaning &&
+                (r.directFile == nil || r.fileVolumeID != nil || r.fileVolumeSize != nil) {
+                Button("Перепроверить после переподключения") { m.requestReread() }
             }
             if m.canClean {
                 Button("Удалить тестовые данные", role: .destructive) { confirmClean = true }

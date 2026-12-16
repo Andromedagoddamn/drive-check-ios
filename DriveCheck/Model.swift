@@ -35,6 +35,38 @@ final class Model: ObservableObject {
     private var folders = [URL]()
     private var revision = 0
 
+    @Published private(set) var connectionEvents = [String]()
+    private var lastConnection = ""
+    var canRequestAccess: Bool { discoveryAvailable && authorization == .notDetermined }
+    private var backgroundStop = false
+
+    func recordConnection(_ text: String) {
+        guard lastConnection != text else { return }
+        lastConnection = text
+        connectionEvents.append(Date().formatted(date: .omitted, time: .standard) + " · " + text)
+        if connectionEvents.count > 30 { connectionEvents.removeFirst() }
+    }
+
+    var connectionLog: String {
+        let version = UIDevice.current.systemVersion
+        return (["DriveCheck · " + UIDevice.current.model + " · " + version] + connectionEvents).joined(separator: "\n")
+    }
+
+    func backgrounded() {
+        guard report?.phase.running == true || cleaning else { return }
+        backgroundStop = true
+        stop()
+        save()
+    }
+
+    func requestReread() {
+        guard var value = report, value.phase == .passed, value.cleaned != true,
+              !cleaning, !selecting, !history.isEmpty else { return }
+        cleanupURL = nil
+        value.mark(.waiting, "Запрошено повторное чтение после переподключения")
+        receive(value)
+    }
+
     func observeDisks() {
         let supported = AVExternalStorageDeviceDiscoverySession.isSupported
         if supported && session == nil { session = AVExternalStorageDeviceDiscoverySession.shared }
@@ -51,7 +83,8 @@ final class Model: ObservableObject {
         searching = true
         defer { searching = false }
         observeDisks()
-        if requestAccess && discoveryAvailable && authorization == .notDetermined {
+        if requestAccess && canRequestAccess {
+            recordConnection("Запрос разрешения")
             _ = await AVExternalStorageDevice.requestAccess()
             observeDisks()
         }
@@ -96,6 +129,17 @@ final class Model: ObservableObject {
         let list = await Task.detached(priority: .utility) { DriveChoice.scan(urls) }.value
         guard version == revision, report == nil, !selecting else { return }
         if !list.isEmpty { searching = false }
+        let status: String
+        switch authorization {
+        case .authorized: status = "разрешено"
+        case .denied: status = "отказ"
+        case .restricted: status = "ограничено"
+        default: status = "не запрошено"
+        }
+        let auto = list.filter { $0.storage != nil }
+        let unknown = auto.filter { $0.free <= 0 }.count
+        let support = discoveryAvailable ? "доступен" : "недоступен"
+        recordConnection("Поиск \(support) · доступ: \(status) · авто: \(auto.count) · папок: \(list.count - auto.count) · без свободного места или данных: \(unknown)")
         drives = list
         if !list.contains(where: { $0.id == currentID }) { currentID = list.first?.id ?? "" }
     }
@@ -127,8 +171,17 @@ final class Model: ObservableObject {
             lastSave = Date()
         } catch { issue = "Журнал не сохранён. Код \((error as NSError).code)" }
     }
-    private func receive(_ value: Report) {
+    private func receive(_ incoming: Report) {
+        guard history.first?.folder == incoming.folder else { return }
+        var value = incoming
+        if backgroundStop && !value.phase.running {
+            if value.phase == .cancelled || value.phase == .failed {
+                value.mark(.interrupted, "Остановлено при переходе в фон")
+            }
+            backgroundStop = false
+        }
         let changed = report?.phase != value.phase
+        if changed { recordConnection("Этап: " + value.phase.rawValue) }
         report = value
         history[0] = value
         if changed || !value.phase.running || Date().timeIntervalSince(lastSave) > 2 { save() }
@@ -142,12 +195,13 @@ final class Model: ObservableObject {
         let scoped = url.startAccessingSecurityScopedResource()
         selecting = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let probe = Result { try ExternalVolume(url, writing: waiting == nil) }
-            let found = waiting.map { FileManager.default.fileExists(atPath: url.appending(path: $0.folder).path) } ?? true
+            let probe = Result { try ExternalVolume(url, writing: waiting == nil, file: waiting?.directFile != nil) }
+            let found = waiting.map { $0.directFile != nil ? $0.matchesFile(url) : FileManager.default.fileExists(atPath: url.appending(path: $0.folder).path) } ?? true
             DispatchQueue.main.async {
                 defer { if scoped { url.stopAccessingSecurityScopedResource() }; self.selecting = false }
                 let volume: ExternalVolume
                 do { volume = try probe.get() } catch {
+                    self.recordConnection("Ошибка выбора · код \((error as NSError).code)")
                     self.issue = error.localizedDescription
                     return
                 }
@@ -157,7 +211,8 @@ final class Model: ObservableObject {
                         self.issue = "Выбран другой том. Подключите исходный накопитель."
                         return
                     }
-                    guard found else { self.issue = "Выберите исходную папку на диске."; return }
+                    guard found else { self.issue = "Выберите исходный тестовый файл или папку на диске."; return }
+                    self.recordConnection("Повторное чтение · том проверен")
                     self.launch(waiting, url, verify: true)
                 } else {
                     self.folders.removeAll { $0.path == url.path }
@@ -245,6 +300,7 @@ final class Model: ObservableObject {
         var next = input
         let scoped = url.startAccessingSecurityScopedResource()
         next.phase = verify ? .reading : .writing
+        if verify { next.read = 0; next.verified = 0; next.readTime = 0; next.readTrace = nil; next.map = nil }
         receive(next)
         let initial = next
         let token = StopFlag()
@@ -287,16 +343,15 @@ final class Model: ObservableObject {
             var completed = false
             coordinator.coordinate(writingItemAt: url, options: [], error: &failure) { location in
                 do {
-                    if currentReport.directFile == nil {
-                        let volume = try ExternalVolume(location, writing: true)
-                        guard currentReport.matchesVolume(id: volume.uuid, size: volume.total) else { return }
-                    }
+                    let volume = try ExternalVolume(location, writing: true, file: currentReport.directFile != nil)
+                    guard currentReport.matchesVolume(id: volume.uuid, size: volume.total) else { return }
                     try removeTestData(currentReport, root: location, stopped: { token.stopped })
                     completed = true
                 } catch { return }
             }
             let success = completed && failure == nil
             DispatchQueue.main.async {
+                self.backgroundStop = false
                 self.cleaning = false
                 self.stopping = false
                 self.cleanupURL = nil
@@ -314,6 +369,8 @@ final class Model: ObservableObject {
 
     func clearHistory() {
         guard !cleaning, !selecting, report?.phase.running != true, report?.phase != .waiting else { return }
+        connectionEvents.removeAll()
+        lastConnection = ""
         history.removeAll()
         reset()
         save()

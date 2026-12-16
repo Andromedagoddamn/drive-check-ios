@@ -73,3 +73,26 @@ extension SimulatorTests {
         XCTAssertFalse(model.selecting)
     }
 }
+
+extension SimulatorTests {
+    @MainActor func testUnknownCapacityDoesNotBlockPermissionRequest() {
+        let model = Model()
+        model.discoveryAvailable = true
+        model.authorization = .notDetermined
+        model.drives = [DriveChoice(id: "test", name: "USB", free: -1, url: nil, device: nil)]
+        model.currentID = "test"
+        XCTAssertEqual(model.target, 0)
+        XCTAssertTrue(model.canRequestAccess)
+        model.authorization = .denied
+        XCTAssertFalse(model.canRequestAccess)
+    }
+
+    @MainActor func testBackgroundAndDiagnosticLimit() {
+        let model = Model()
+        for i in 0..<45 { model.recordConnection("event \(i)") }
+        XCTAssertEqual(model.connectionEvents.count, 30)
+        model.report = Report(device: "sim", full: false, target: mib)
+        model.backgrounded()
+        XCTAssertTrue(model.stopping)
+    }
+}

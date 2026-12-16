@@ -21,6 +21,8 @@ struct WriteTrace: Codable {
     var drop: Slowdown?
     var episodes: [Slowdown]?
     var episodeCount: Int?
+    var latest: Slowdown?
+    var latestEvent: Slowdown? { active ?? latest ?? episodes?.last ?? drop }
     private var active: Slowdown?
     private var recent = [WritePoint]()
     private var baseline = 0.0
@@ -55,6 +57,7 @@ struct WriteTrace: Codable {
                 event.ended = recent[2].time
                 if episodeCount == 1 { drop = event }
                 if (episodeCount ?? 0) <= 16, let index = episodes?.indices.last { episodes?[index] = event }
+                latest = event
                 active = nil
                 recent.removeAll(keepingCapacity: true)
                 baseline = median
@@ -119,7 +122,7 @@ struct BlockMap: Codable {
 extension Report {
     var verdict: String {
         guard phase == .passed else { return phase.rawValue }
-        return "Ошибок не обнаружено"
+        return cacheUnavailable == true ? "Совпадение с ограничениями" : "Ошибок не обнаружено"
     }
     func location(_ offset: Int) -> String {
         guard let map else { return "@ \(offset)" }
@@ -127,10 +130,11 @@ extension Report {
     }
     var analysisLog: String {
         var lines = [verdict, durationLabel]
+        if let excessBytes, excessBytes > 0 { lines.append("Лишних байт: \(excessBytes)") }
         if phase == .passed { lines.append(verificationLabel) }
         if let trace { lines.append("Запись · " + trace.summary(elapsed: writeTime, running: phase == .writing)) }
         if let readTrace, !readTrace.points.isEmpty { lines.append("Чтение · " + readTrace.summary(elapsed: readTime, running: phase == .reading)) }
-        if let drop = trace?.drop {
+        if let drop = trace?.latestEvent {
             lines.append("Снижение на \(drop.percent)% после \(drop.offset) Б · \(speed(drop.before)) → \(speed(drop.after))")
         }
         if let map {
@@ -146,7 +150,15 @@ extension Report {
 
 extension Report {
     func matchesVolume(id: String?, size: Int?) -> Bool {
-        (volumeID == nil || volumeID == id) && (volumeSize == nil || volumeSize == size)
+        let uuid = directFile == nil ? volumeID : fileVolumeID
+        let capacity = directFile == nil ? volumeSize : fileVolumeSize
+        guard uuid?.isEmpty == false || (capacity ?? 0) > 0 else { return false }
+        return (uuid == nil || uuid == id) && (capacity == nil || capacity == size)
+    }
+
+    func matchesFile(_ url: URL) -> Bool {
+        guard let directFile else { return false }
+        return url.pathComponents.suffix(3).joined(separator: "/") == directFile
     }
 }
 
@@ -164,7 +176,7 @@ extension WriteTrace {
     }
 
     func summary(elapsed: Double, running: Bool) -> String {
-        guard let first = drop else {
+        guard let first = latestEvent else {
             if running { return "Идёт измерение" }
             return samples.count < 10 || baseline <= 0 ? "Мало данных для оценки просадки" : "Устойчивого снижения нет"
         }
@@ -172,7 +184,7 @@ extension WriteTrace {
         let count = episodeCount ?? 1
         let duration = max(0, (first.ended ?? elapsed) - start)
         let state = first.ended != nil ? "скорость восстановилась" : running ? "снижение продолжается" : "восстановление не зафиксировано"
-        let prefix = count > 1 ? "Просадок: \(count). Первая " : "Просадка "
+        let prefix = count > 1 ? "Просадок: \(count). Последняя " : "Просадка "
         return prefix + String(format: "−%d%% · %.1f с · ", first.percent, duration) + state
     }
 }
@@ -184,7 +196,8 @@ extension Report {
     }
 
     var verificationLabel: String {
-        reread == true ? "Данные совпали при повторном чтении." : "Данные совпали сразу после записи. Сохранность после переподключения не проверена."
+        if cacheUnavailable == true { return "Данные совпали, но кэш не отключён. Чтение с самого носителя не подтверждено." }
+        return reread == true ? "Данные совпали при повторном чтении." : "Данные совпали сразу после записи. Сохранность после переподключения не проверена."
     }
 
     func comparison(with history: [Report]) -> String? {

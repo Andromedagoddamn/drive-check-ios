@@ -96,7 +96,9 @@ precondition(cancelled.phase == .cancelled && cancelled.written == 0)
 let directURL = root.appendingPathComponent("IMG_0001.BIN")
 var direct = input(false)
 direct.target = 2 * mib
-let directResult = truncated.run(direct, root: directURL, singleFile: true)
+var directEngine = truncated
+directEngine.cacheError = { _ in nil }
+let directResult = directEngine.run(direct, root: directURL, singleFile: true)
 precondition(directResult.phase == .passed && directResult.verified == direct.target)
 precondition(directResult.directFile?.hasSuffix("IMG_0001.BIN") == true)
 let collision = truncated.run(direct, root: directURL, singleFile: true)
@@ -171,3 +173,29 @@ try Data([17]).write(to: unrelated)
 try removeTestData(cleanPass, root: root, stopped: { false })
 precondition(fm.fileExists(atPath: unrelated.path))
 print("Recovery, repeated dips, final samples, comparison and cleanup OK")
+precondition(!input().matchesVolume(id: nil, size: nil))
+precondition(repeated.summary(elapsed: 30, running: false).contains("восстановление не зафиксировано"))
+let secondURL = root.appendingPathComponent("IMG_0002.BIN")
+var noCache = truncated
+noCache.cacheError = { _ in EINVAL }
+let pending = noCache.run(direct, root: secondURL, singleFile: true)
+precondition(pending.phase == .waiting && pending.verified == direct.target)
+let again = noCache.run(pending, root: secondURL, verify: true, singleFile: true)
+precondition(again.phase == .passed && again.reread == true && again.verdict.contains("ограничениями"))
+precondition(noCache.run(pending, root: directURL, verify: true, singleFile: true).phase == .failed)
+let appendHandle = try FileHandle(forWritingTo: secondURL)
+try appendHandle.seekToEnd()
+try appendHandle.write(contentsOf: Data([1]))
+try appendHandle.close()
+let longer = noCache.run(pending, root: secondURL, verify: true, singleFile: true)
+precondition(longer.phase == .damaged && longer.excessBytes == 1)
+var corrupt = try Data(contentsOf: secondURL)
+corrupt.removeLast()
+corrupt[17] ^= 1
+try corrupt.write(to: secondURL)
+let singleDamage = noCache.run(pending, root: secondURL, verify: true, singleFile: true)
+precondition(singleDamage.phase == .damaged && singleDamage.mismatches == 1)
+var unplugRead = noCache
+unplugRead.checkIO = { throw DiskError(ENODEV) }
+precondition(unplugRead.run(pending, root: secondURL, verify: true, singleFile: true).phase == .disconnected)
+print("Cache rejection, re-read, identity, extra byte, read disconnect and latest slowdown OK")
