@@ -32,6 +32,7 @@ struct Report: Codable {
     var reread: Bool?
     var volumeID: String?
     var volumeSize: Int?
+    var mediaFiles: [String]?
     var directFile: String?
     var mismatches: Int?
     var excessBytes: Int?
@@ -98,6 +99,9 @@ struct Engine {
     var stopped: () -> Bool
     var update: (Report) -> Void
     var validateDirectory: (Int32, Int) throws -> Void = { _, _ in }
+    var nextMediaFile: (() throws -> URL)?
+    var releaseMediaFile: (URL) -> Void = { _ in }
+    var mediaIdentity: (URL) throws -> (String?, Int?) = { _ in (nil, nil) }
     var cacheError: (Int32) -> Int32? = { fd in
         #if !os(Linux)
         if fcntl(fd, F_NOCACHE, 1) == -1 { return errno }
@@ -141,7 +145,15 @@ struct Engine {
             var dir: Int32 = -1
             defer { if dir >= 0 { close(dir) } }
             if stopped() { throw DiskError(ECANCELED) }
-            if singleFile {
+            if nextMediaFile != nil {
+                guard r.full, !verify, !singleFile else { throw DiskError(EINVAL) }
+                r.mediaFiles = []
+            } else if verify, let files = r.mediaFiles {
+                guard files.count == (r.target - 1) / chunk + 1 else { throw DiskError(EINVAL) }
+                dir = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+                guard dir >= 0 else { throw DiskError() }
+                try validateDirectory(dir, 0)
+            } else if singleFile {
                 guard !r.full, r.target <= chunk, !verify || r.matchesFile(root) else { throw DiskError(EINVAL) }
             } else {
                 let parent = root.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) }
@@ -159,13 +171,29 @@ struct Engine {
                 var last = start
                 files: for base in stride(from: 0, to: r.target, by: chunk) {
                     if stopped() { throw DiskError(ECANCELED) }
-                    if writing && !singleFile { try validateDirectory(dir, r.target - base) }
+                    if writing && !singleFile && nextMediaFile == nil { try validateDirectory(dir, r.target - base) }
                     let fileEnd = min(base + chunk, r.target)
                     let name = "block-\(base / chunk).bin"
                     let flags = O_NOFOLLOW | (writing ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY | O_NONBLOCK)
-                    var fd = singleFile
-                        ? root.withUnsafeFileSystemRepresentation { open($0!, flags, mode_t(0o600)) }
-                        : openat(dir, name, flags, mode_t(0o600))
+                    let generated = try nextMediaFile?()
+                    defer { if let generated { releaseMediaFile(generated) } }
+                    var subdir: Int32 = -1
+                    defer { if subdir >= 0 { close(subdir) } }
+                    var fd: Int32
+                    if let generated {
+                        let relative = generated.pathComponents.suffix(2).joined(separator: "/")
+                        guard generated.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent.uppercased() == "DCIM",
+                              validMediaPath(relative) else { throw DiskError(EINVAL) }
+                        fd = open(generated.path, flags, mode_t(0o600))
+                        if fd >= 0 { r.mediaFiles?.append(relative) }
+                    } else if let files = r.mediaFiles {
+                        let (folder, leaf) = try mediaParts(files[base / chunk])
+                        subdir = openat(dir, folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+                        fd = subdir < 0 ? -1 : openat(subdir, leaf, flags)
+                    } else {
+                        fd = singleFile ? open(root.path, flags, mode_t(0o600))
+                                        : openat(dir, name, flags, mode_t(0o600))
+                    }
                     if fd < 0 && !writing && !singleFile && errno == ENOENT {
                         try validateDirectory(dir, 0)
                         r.map?.missing(from: base, to: fileEnd)
@@ -173,6 +201,13 @@ struct Engine {
                     }
                     guard fd >= 0 else { throw DiskError() }
                     defer { if fd >= 0 { close(fd) } }
+                    if let generated {
+                        try validateDirectory(fd, r.target - base)
+                        let (id, size) = try mediaIdentity(generated)
+                        if base == 0 { r.fileVolumeID = id; r.fileVolumeSize = size }
+                        guard r.matchesVolume(id: id, size: size) else { throw DiskError(ENODEV) }
+                        update(r)
+                    }
                     if singleFile && writing {
                         r.directFile = root.pathComponents.suffix(3).joined(separator: "/")
                         try validateDirectory(fd, r.target)
@@ -301,7 +336,11 @@ func removeTestData(_ report: Report, root: URL, stopped: () -> Bool) throws {
         if dir >= 0 { close(dir) }
         if parent >= 0 { close(parent) }
     }
-    if direct {
+    if let files = report.mediaFiles {
+        guard files.count == (report.target - 1) / chunk + 1 else { throw DiskError(EINVAL) }
+        dir = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+        guard dir >= 0 else { throw DiskError() }
+    } else if direct {
         guard report.target <= chunk, root.pathComponents.suffix(3).joined(separator: "/") == report.directFile
         else { throw DiskError(EINVAL) }
     } else {
@@ -314,8 +353,15 @@ func removeTestData(_ report: Report, root: URL, stopped: () -> Bool) throws {
     let actual = UnsafeMutableRawBufferPointer.allocate(byteCount: mib, alignment: 16)
     defer { expected.deallocate(); actual.deallocate() }
     for base in stride(from: 0, to: report.target, by: chunk) {
-        let path = direct ? root.path : "block-\(base / chunk).bin"
-        let anchor = direct ? AT_FDCWD : dir
+        var path = direct ? root.path : "block-\(base / chunk).bin"
+        var anchor = direct ? AT_FDCWD : dir
+        if let files = report.mediaFiles {
+            let (folder, leaf) = try mediaParts(files[base / chunk])
+            anchor = openat(dir, folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            guard anchor >= 0 else { throw DiskError() }
+            path = leaf
+        }
+        defer { if report.mediaFiles != nil { close(anchor) } }
         let fd = openat(anchor, path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
         guard fd >= 0 else { throw DiskError() }
         defer { close(fd) }
@@ -342,10 +388,22 @@ func removeTestData(_ report: Report, root: URL, stopped: () -> Bool) throws {
         if stopped() { throw DiskError(ECANCELED) }
         guard unlinkat(anchor, path, 0) == 0 else { throw DiskError() }
     }
-    if !direct {
+    if !direct && report.mediaFiles == nil {
         var opened = stat(), named = stat()
         guard fstat(dir, &opened) == 0, fstatat(parent, report.folder, &named, AT_SYMLINK_NOFOLLOW) == 0,
               opened.st_dev == named.st_dev, opened.st_ino == named.st_ino else { throw DiskError(EINVAL) }
         if unlinkat(parent, report.folder, AT_REMOVEDIR) != 0 && errno != ENOTEMPTY { throw DiskError() }
     }
+}
+
+private func validMediaPath(_ path: String) -> Bool {
+    let parts = path.components(separatedBy: "/")
+    return parts.count == 2 && parts.allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." && !$0.contains("\0") }
+        && path.lowercased().hasSuffix(".bin")
+}
+
+private func mediaParts(_ path: String) throws -> (String, String) {
+    guard validMediaPath(path) else { throw DiskError(EINVAL) }
+    let parts = path.components(separatedBy: "/")
+    return (parts[0], parts[1])
 }

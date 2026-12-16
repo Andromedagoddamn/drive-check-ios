@@ -19,7 +19,7 @@ final class StopFlag: @unchecked Sendable {
 final class Model: ObservableObject {
     @Published var report: Report?
     @Published var drives = [DriveChoice]()
-    @Published var currentID = "" { didSet { if oldValue != currentID { full = false } } }
+    @Published var currentID = ""
     @Published var selecting = false
     @Published var searching = true
     @Published var discoveryAvailable = false
@@ -143,14 +143,13 @@ final class Model: ObservableObject {
         drives = list
         if !list.contains(where: { $0.id == currentID }) { currentID = list.first?.id ?? "" }
     }
-    @Published var full = false
     @Published var issue: String?
     @Published var history = [Report]()
     @Published var stopping = false
     private var flag = StopFlag()
     private let file = URL.applicationSupportDirectory.appending(path: "reports.json")
     private var lastSave = Date.distantPast
-    var target: Int { Report.plan(free: free, full: full) }
+    var target: Int { Report.plan(free: free, full: true) }
 
     init() {
         do {
@@ -196,7 +195,11 @@ final class Model: ObservableObject {
         selecting = true
         DispatchQueue.global(qos: .userInitiated).async {
             let probe = Result { try ExternalVolume(url, writing: waiting == nil, file: waiting?.directFile != nil) }
-            let found = waiting.map { $0.directFile != nil ? $0.matchesFile(url) : FileManager.default.fileExists(atPath: url.appending(path: $0.folder).path) } ?? true
+            let found = waiting.map { value in
+                if value.mediaFiles != nil { return url.lastPathComponent.uppercased() == "DCIM" }
+                if value.directFile != nil { return value.matchesFile(url) }
+                return FileManager.default.fileExists(atPath: url.appending(path: value.folder).path)
+            } ?? true
             DispatchQueue.main.async {
                 defer { if scoped { url.stopAccessingSecurityScopedResource() }; self.selecting = false }
                 let volume: ExternalVolume
@@ -222,27 +225,28 @@ final class Model: ObservableObject {
                     self.drives.insert(DriveChoice(id: id, name: volume.name, free: volume.free,
                                                    url: url, device: volume.device, total: volume.total), at: 0)
                     self.currentID = id
-                    self.full = false
                 }
             }
         }
     }
+    private var confirmedBytes = 0
     private var confirmedDrive: DriveChoice?
     func prepareStart() {
         revision += 1
+        confirmedBytes = target
         confirmedDrive = current
     }
 
     func start() {
         defer { confirmedDrive = nil }
-        guard let confirmedDrive, confirmedDrive.id == currentID,
+        guard confirmedBytes == target, let confirmedDrive, confirmedDrive.id == currentID,
               confirmedDrive.url == selection, confirmedDrive.device == deviceID else {
             issue = "Выбранный диск изменился. Проверьте его и нажмите «Старт» ещё раз."
             return
         }
         guard report == nil, !selecting, target > 0 else { return }
         if let storage = confirmedDrive.storage {
-            guard storage.isConnected, !full else { issue = "Подключите диск заново."; return }
+            guard storage.isConnected else { issue = "Подключите диск заново."; return }
             selecting = true
             AVExternalStorageDevice.requestAccess { granted in
                 DispatchQueue.main.async {
@@ -271,7 +275,7 @@ final class Model: ObservableObject {
         let version = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
         let device = "\(version) (\(build)) · \(model) · \(ProcessInfo.processInfo.operatingSystemVersionString)"
-        var r = Report(device: device, full: full, target: target)
+        var r = Report(device: device, full: true, target: confirmedBytes)
         if let selection, currentID != selection.path { r.volumeID = currentID }
         r.volumeSize = current?.total
         r.driveName = current?.name
@@ -285,9 +289,7 @@ final class Model: ObservableObject {
             flag = token
             receive(r)
             DispatchQueue.global(qos: .userInitiated).async {
-                let result = directRun(initialReport, storage: storage, token: token, retainFile: { url in
-                    DispatchQueue.main.async { self.cleanupURL = url }
-                }) { value in
+                let result = directRun(initialReport, storage: storage, token: token) { value in
                     DispatchQueue.main.async { self.receive(value) }
                 }
                 DispatchQueue.main.async { self.receive(result) }
@@ -380,7 +382,6 @@ final class Model: ObservableObject {
         guard !cleaning else { return }
         cleanupURL = nil
         report = nil
-        full = false
         searching = drives.isEmpty
         Task { await retryDiscovery() }
     }

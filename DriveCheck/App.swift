@@ -55,12 +55,7 @@ struct Dashboard: View {
                         Label(url.lastPathComponent, systemImage: "externaldrive").font(.title2.bold())
                         Text("Том: \(m.volumeName)")
                         Text("Свободно \(volume(m.free))").foregroundStyle(.secondary)
-                        Picker("Режим", selection: $m.full) {
-                            Text("Быстрый").tag(false)
-                            Text("Полный").tag(true)
-                        }.pickerStyle(.segmented)
-                        Text("Будет записано \(m.target / mib) МиБ").font(.headline)
-                        Text(m.target == 0 ? "Недостаточно места с учётом запаса 64 МиБ." : m.full ? "Резерв от 64 МиБ до 1 ГиБ. Используйте пустой диск без важных файлов. Поддельный накопитель может повредить уже записанные данные." : "Проверим запись и чтение 256 МиБ. Тест не подтверждает полную ёмкость.")
+                        fullPlan
                         Button("Запомнить эту папку на устройстве") { m.rememberSelection() }
                         Button("Выбрать другую папку") { picker = true }
                     } else if let disk = m.current {
@@ -69,8 +64,9 @@ struct Dashboard: View {
                             Label("Для записи потребуется разрешение iOS", systemImage: "lock")
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }
-                        Text(m.target > 0 ? "Быстрая проверка · 256 МиБ. Тестовый файл останется в DCIM." : "Для проверки нужно 320 МиБ доступного места. Проверьте доступ к диску.")
-                        Button("Выбрать папку для полного теста") { picker = true }
+                        fullPlan
+                        Text("Запись в DCIM. После переподключения выберите папку DCIM для чтения.").font(.footnote)
+                        Button("Выбрать другую папку") { picker = true }
                     } else {
                         Image(systemName: "sdcard").font(.largeTitle).foregroundStyle(accent)
                         Text("Проверить карту или диск").font(.title2.bold())
@@ -129,7 +125,7 @@ struct Dashboard: View {
                     } else if m.selecting { ProgressView("Проверяем расположение…") }
                     else if let r = m.report {
                         if r.phase == .waiting {
-                            Button(r.directFile == nil ? "Выбрать папку для чтения" : "Выбрать файл для чтения") { picker = true }
+                            Button(r.mediaFiles != nil ? "Выбрать DCIM для чтения" : (r.directFile == nil ? "Выбрать папку для чтения" : "Выбрать файл для чтения")) { picker = true }
                             Button("Стоп", role: .destructive) { m.stop() }
                         } else if r.phase.running {
                             Button(m.stopping ? "Остановка…" : "Стоп", role: .destructive) { m.stop() }.disabled(m.stopping)
@@ -167,7 +163,7 @@ struct Dashboard: View {
             .alert("Диск пустой?", isPresented: $confirm) {
                 Button("Отмена", role: .cancel) {}
                 Button("Начать запись", role: .destructive) { m.start() }
-            } message: { Text("Том «\(m.volumeName)», запись \(volume(m.target)). Даже быстрый тест поддельного накопителя может повредить другие файлы. Используйте пустой диск без важных данных.") }
+            } message: { Text("Том «\(m.volumeName)», запись \(volume(m.target)). Будет занято почти всё свободное место. Поддельный накопитель может повредить другие файлы. Используйте пустой диск без важных данных.") }
             .alert("DriveCheck", isPresented: Binding(get: { m.issue != nil }, set: { if !$0 { m.issue = nil } })) {
                 Button("OK") { m.issue = nil }
             } message: { Text(m.issue ?? "") }
@@ -208,6 +204,16 @@ struct Dashboard: View {
         }.tint(accent)
     }
 
+    @ViewBuilder private var fullPlan: some View {
+        if m.target > 0 {
+            Text("Полная проверка · " + volume(m.target)).font(.headline)
+            Text("Свободный резерв · " + volume(m.free - m.target)).foregroundStyle(.secondary)
+            Text("Запишем и сверим доступное место. Это может занять несколько часов. Оставьте приложение открытым и подключите питание. Используйте пустой диск без важных данных.").font(.subheadline)
+        } else {
+            Text("Недостаточно места или нет доступа к ёмкости диска.")
+        }
+    }
+
     @ViewBuilder func result(_ r: Report) -> some View {
         if let name = r.driveName {
             Label(name, systemImage: "externaldrive").font(.headline)
@@ -229,7 +235,7 @@ struct Dashboard: View {
             Text(m.stopping ? "Ждём завершения операции диска. Не отключайте его." : "Оставьте приложение открытым.").foregroundStyle(.secondary)
         }
         if r.phase == .waiting {
-            Text("Безопасно извлеките диск в «Файлах» и подключите снова. " + (r.directFile == nil ? "Выберите исходную папку." : "Выберите указанный ниже файл в DCIM."))
+            Text("Безопасно извлеките диск в «Файлах» и подключите снова. " + (r.mediaFiles != nil ? "Выберите папку DCIM на этом диске." : (r.directFile == nil ? "Выберите исходную папку." : "Выберите указанный ниже файл в DCIM.")))
             Text("Повторное чтение начнётся с нуля, без новой записи.").font(.footnote)
         }
         DiagnosticsView(report: r).id(r.folder)
@@ -255,6 +261,14 @@ struct Dashboard: View {
             if r.full && r.phase == .passed { Text("Подтверждена только проверенная область диска.") }
             if r.cleaned == true {
                 Label("Тестовые файлы удалены", systemImage: "checkmark.circle")
+            } else if let files = r.mediaFiles, !files.isEmpty {
+                DisclosureGroup("Файлы в DCIM · \(files.count)") {
+                    ScrollView {
+                        LazyVStack(alignment: .leading) {
+                            ForEach(files, id: \.self) { path in Text(path).font(.caption.monospaced()).textSelection(.enabled) }
+                        }
+                    }.frame(maxHeight: 160)
+                }
             } else if let file = r.directFile {
                 Text("Тестовый файл: \(file)").font(.footnote).textSelection(.enabled)
             } else if r.written > 0 {

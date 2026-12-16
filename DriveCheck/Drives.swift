@@ -160,42 +160,34 @@ struct DriveBar: View {
     }
 }
 
-func directRun(_ report: Report, storage: AVExternalStorageDevice, token: StopFlag, retainFile: (URL) -> Void,
+func directRun(_ report: Report, storage: AVExternalStorageDevice, token: StopFlag,
                update: @escaping (Report) -> Void) -> Report {
-    var result = report
-    do {
+    var engine = Engine(stopped: { token.stopped }, update: update)
+    engine.nextMediaFile = {
         guard storage.isConnected else { throw DiskError(ENODEV) }
-        guard storage.freeSize >= report.target + 64 * mib else { throw DiskError(ENOSPC) }
         guard let file = try storage.nextAvailableURLs(withPathExtensions: ["bin"]).first,
               file.startAccessingSecurityScopedResource() else { throw DiskError(EACCES) }
-        defer { file.stopAccessingSecurityScopedResource() }
-        let engine = Engine(stopped: { token.stopped }, update: update, validateDirectory: { fd, remaining in
-            var fs = statfs()
-            var home = stat()
-            var dest = stat()
-            guard storage.isConnected, fstat(fd, &dest) == 0,
-                  stat(NSHomeDirectory(), &home) == 0, dest.st_dev != home.st_dev,
-                  fstatfs(fd, &fs) == 0 else { throw DiskError(ENODEV) }
-            guard fs.f_bsize > 0, fs.f_bavail >= UInt64(remaining + 64 * mib) / UInt64(fs.f_bsize)
-            else { throw DiskError(ENOSPC) }
-        })
-        var completed = engine.run(report, root: file, singleFile: true)
-        if completed.directFile != nil, let volume = try? ExternalVolume(file, writing: false, file: true) {
-            completed.fileVolumeID = volume.uuid
-            completed.fileVolumeSize = volume.total
-        }
-        if completed.directFile != nil && completed.fileVolumeID == nil && completed.fileVolumeSize == nil {
-            if completed.phase == .waiting {
-                completed.mark(.failed, "Система не предоставила идентификатор или размер тома для повторной сверки.")
-            }
-        } else if completed.phase == .passed { retainFile(file) }
-        return completed
-    } catch let failure as DiskError {
-        result.mark(failure.phase, failure.message + ". Можно выбрать папку вручную.")
-    } catch {
-        result.mark(.failed, error.localizedDescription + " Выберите папку вручную.")
+        return file
     }
-    return result
+    engine.releaseMediaFile = { $0.stopAccessingSecurityScopedResource() }
+    var original: ExternalVolume?
+    engine.mediaIdentity = { file in
+        let volume = try ExternalVolume(file, writing: true, file: true)
+        if let original, original.device != volume.device { throw DiskError(ENODEV) }
+        original = volume
+        return (volume.uuid, volume.total)
+    }
+    engine.validateDirectory = { fd, remaining in
+        var home = stat(), dest = stat(), fs = statfs()
+        guard storage.isConnected, fstat(fd, &dest) == 0,
+              stat(NSHomeDirectory(), &home) == 0, dest.st_dev != home.st_dev,
+              fstatfs(fd, &fs) == 0, fs.f_bsize > 0 else { throw DiskError(ENODEV) }
+        let block = UInt64(fs.f_bsize)
+        let reserve = max(64 * mib, min(1024 * mib, report.target / 100))
+        guard fs.f_bavail >= (UInt64(remaining) + UInt64(reserve) + block - 1) / block
+        else { throw DiskError(ENOSPC) }
+    }
+    return engine.run(report, root: URL(fileURLWithPath: "/"))
 }
 
 struct FolderPicker: UIViewControllerRepresentable {

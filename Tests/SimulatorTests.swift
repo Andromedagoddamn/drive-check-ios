@@ -45,11 +45,9 @@ extension SimulatorTests {
             DriveChoice(id: $0, name: $0, free: 500 * mib, url: nil, device: nil)
         }
         model.currentID = "A"
-        model.full = true
         model.prepareStart()
         model.currentID = "B"
         model.start()
-        XCTAssertFalse(model.full)
         XCTAssertNotNil(model.issue)
         XCTAssertNil(model.report)
     }

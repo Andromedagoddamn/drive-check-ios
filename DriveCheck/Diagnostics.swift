@@ -126,6 +126,9 @@ extension Report {
     }
     func location(_ offset: Int) -> String {
         guard let map else { return "@ \(offset)" }
+        if let files = mediaFiles, files.indices.contains(offset / map.chunk) {
+            return "DCIM/" + files[offset / map.chunk] + " + " + String(offset % map.chunk) + " Б"
+        }
         return directFile == nil ? "block-\(offset / map.chunk).bin + \(offset % map.chunk) Б" : "Файл + \(offset) Б"
     }
     var analysisLog: String {
@@ -150,8 +153,8 @@ extension Report {
 
 extension Report {
     func matchesVolume(id: String?, size: Int?) -> Bool {
-        let uuid = directFile == nil ? volumeID : fileVolumeID
-        let capacity = directFile == nil ? volumeSize : fileVolumeSize
+        let uuid = directFile == nil && mediaFiles == nil ? volumeID : fileVolumeID
+        let capacity = directFile == nil && mediaFiles == nil ? volumeSize : fileVolumeSize
         guard uuid?.isEmpty == false || (capacity ?? 0) > 0 else { return false }
         return (uuid == nil || uuid == id) && (capacity == nil || capacity == size)
     }

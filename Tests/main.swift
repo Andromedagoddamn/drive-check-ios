@@ -199,3 +199,35 @@ var unplugRead = noCache
 unplugRead.checkIO = { throw DiskError(ENODEV) }
 precondition(unplugRead.run(pending, root: secondURL, verify: true, singleFile: true).phase == .disconnected)
 print("Cache rejection, re-read, identity, extra byte, read disconnect and latest slowdown OK")
+
+let dcim = root.appendingPathComponent("DCIM")
+let images = dcim.appendingPathComponent("100APPLE")
+try fm.createDirectory(at: images, withIntermediateDirectories: true)
+let photo = images.appendingPathComponent("IMG_0010.jpg")
+try Data([42]).write(to: photo)
+var multi = truncated
+var generated = 0, released = 0
+multi.nextMediaFile = {
+    generated += 1
+    return images.appendingPathComponent("IMG_000\(generated).bin")
+}
+multi.releaseMediaFile = { _ in released += 1 }
+multi.mediaIdentity = { _ in ("test-volume", 128*mib) }
+var plan = input()
+plan.target = 5*mib
+let media = multi.run(plan, root: root)
+precondition(media.phase == .waiting && media.written == plan.target && media.mediaFiles?.count == 3 && released == 3)
+let restored = try JSONDecoder().decode(Report.self, from: JSONEncoder().encode(media))
+let verifiedMedia = truncated.run(restored, root: dcim, verify: true)
+precondition(verifiedMedia.phase == .passed && verifiedMedia.verified == plan.target)
+precondition(verifiedMedia.location(4*mib).contains("IMG_0003.bin"))
+var badPath = media
+badPath.mediaFiles?[0] = "../other.bin"
+precondition(truncated.run(badPath, root: dcim, verify: true).phase == .failed)
+generated = 0
+let duplicate = multi.run(plan, root: root)
+precondition(duplicate.phase == .failed && duplicate.mediaFiles?.isEmpty == true)
+try removeTestData(verifiedMedia, root: dcim, stopped: { false })
+let preserved = try fm.contentsOfDirectory(atPath: images.path)
+precondition(preserved == ["IMG_0010.jpg"])
+print("Full DCIM test: 3 files, final partial block, verified after reload, cleanup and collision OK")
