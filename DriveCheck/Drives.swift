@@ -192,11 +192,17 @@ func directRun(_ report: Report, storage: AVExternalStorageDevice, token: StopFl
 
 struct FolderPicker: UIViewControllerRepresentable {
     var selectFile = false
+    var moveFolder: URL? = nil
     let finish: (URL?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(finish) }
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: selectFile ? [.data] : [.folder], asCopy: false)
+        let picker: UIDocumentPickerViewController
+        if let moveFolder {
+            picker = UIDocumentPickerViewController(forExporting: [moveFolder], asCopy: false)
+        } else {
+            picker = UIDocumentPickerViewController(forOpeningContentTypes: selectFile ? [.data] : [.folder], asCopy: false)
+        }
         picker.delegate = context.coordinator
         return picker
     }

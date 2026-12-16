@@ -94,3 +94,21 @@ extension SimulatorTests {
         XCTAssertTrue(model.stopping)
     }
 }
+
+extension SimulatorTests {
+    @MainActor func testFullPlanWithoutQuickLimit() {
+        let model = Model()
+        model.drives = [DriveChoice(id: "external", name: "USB", free: 16 * 1024 * mib, url: nil, device: nil)]
+        model.currentID = "external"
+        XCTAssertEqual(model.target, 16220 * mib)
+    }
+
+    @MainActor func testMovedFolderCallback() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("DriveCheck-test")
+        var chosen: URL?
+        let picker = FolderPicker(moveFolder: folder) { chosen = $0 }
+        let controller = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
+        picker.makeCoordinator().documentPicker(controller, didPickDocumentsAt: [folder])
+        XCTAssertEqual(chosen, folder)
+    }
+}

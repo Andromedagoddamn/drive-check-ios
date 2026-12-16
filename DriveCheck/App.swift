@@ -1,4 +1,5 @@
 import SwiftUI
+import Darwin
 import AVFoundation
 import UniformTypeIdentifiers
 import UIKit
@@ -40,6 +41,7 @@ struct Dashboard: View {
     @Environment(\.scenePhase) private var scenePhase
     private let buildNumber = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "?"
     @State private var picker = false
+    @State private var stagingFolder: URL?
     @State private var help = false
     @State private var history = false
     @State private var confirm = false
@@ -73,12 +75,27 @@ struct Dashboard: View {
                         if !m.searching {
                             Text(m.discoveryAvailable ? "Автопоиск не нашёл диск." : "На этом устройстве автопоиск недоступен.")
                         }
+                        if !m.discoveryAvailable {
+                            Button {
+                                do {
+                                    let folder = FileManager.default.temporaryDirectory
+                                        .appendingPathComponent("DriveCheck-" + String(UUID().uuidString.prefix(8)), isDirectory: true)
+                                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                                    stagingFolder = folder
+                                } catch { m.issue = "Не удалось создать рабочую папку." }
+                            } label: {
+                                Label("Создать папку на флешке", systemImage: "externaldrive.badge.plus")
+                            }.buttonStyle(.borderedProminent).foregroundStyle(.black)
+                            Text("В окне сохранения выберите флешку в боковом меню и нажмите «Сохранить». После подключения нажмите «Старт».").font(.subheadline)
+                        }
                         Button { picker = true } label: {
                             Label("Выбрать папку на диске", systemImage: "folder.badge.plus")
-                        }.buttonStyle(.borderedProminent).foregroundStyle(.black)
+                        }.buttonStyle(.bordered)
                         Text("В «Файлах» откройте «Обзор» → накопитель. Если «Открыть» неактивно, создайте на диске папку DriveCheck, войдите в неё и нажмите «Открыть».").font(.subheadline)
                         Text("Если накопителя нет и в «Файлах», проверьте подключение и питание USB-хаба.").font(.footnote).foregroundStyle(.secondary)
-                        Button("Повторить поиск") { Task { await m.retryDiscovery() } }.disabled(m.searching)
+                        if m.discoveryAvailable || m.remembered {
+                            Button("Повторить поиск") { Task { await m.retryDiscovery() } }.disabled(m.searching)
+                        }
                     }
                     if m.report == nil {
                         if m.canRequestAccess {
@@ -148,6 +165,17 @@ struct Dashboard: View {
                         m.observeDisks()
                         await m.refresh()
                     }
+                }
+            }
+            .fullScreenCover(isPresented: Binding(get: { stagingFolder != nil }, set: { if !$0 { stagingFolder = nil } })) {
+                if let folder = stagingFolder {
+                    FolderPicker(moveFolder: folder) { destination in
+                        stagingFolder = nil
+                        if let destination {
+                            m.recordConnection("Получена папка через сохранение")
+                            m.select(destination)
+                        } else { m.recordConnection("Сохранение отменено") }
+                    }.onDisappear { _ = rmdir(folder.path) }
                 }
             }
             .fullScreenCover(isPresented: $picker) {
