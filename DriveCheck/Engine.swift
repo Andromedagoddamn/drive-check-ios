@@ -26,7 +26,22 @@ struct Report: Codable {
     var writeTime = 0.0, readTime = 0.0
     var readTrace: WriteTrace?
     var driveName: String?
+    var startedAt: Date?
     var cleaned: Bool?
+    var checkingPrefix: Int?
+    var prefixRejected: Bool?
+    var canRecover: Bool {
+        guard prefixRejected != true, [.interrupted, .cancelled, .disconnected, .space, .failed].contains(phase),
+              cleaned != true, hasVolumeIdentity, written > 0, written <= target else { return false }
+        if let directFile {
+            // Legacy single-file runs can only be reread, never resumed for writing.
+            return !full && mediaFiles == nil && !directFile.isEmpty && written == target
+
+        }
+        // A read interrupted before its first update may have no map.
+        // Only appending to a partial write requires the original chunk layout.
+        return full && (written == target || (map?.chunk ?? 0) > 0)
+    }
     var trace: WriteTrace?
     var map: BlockMap?
     var reread: Bool?
@@ -110,7 +125,7 @@ struct Engine {
     }
     var checkIO: () throws -> Void = {}
 
-    func run(_ initial: Report, root: URL, verify: Bool = false, singleFile: Bool = false) -> Report {
+    func run(_ initial: Report, root: URL, verify: Bool = false, singleFile: Bool = false, resume: Bool = false) -> Report {
         var r = initial
         guard r.target > 0, r.target % mib == 0, chunk > 0, chunk % mib == 0,
               r.target <= Int.max - chunk, r.folder.hasPrefix("DriveCheck-"),
@@ -118,17 +133,27 @@ struct Engine {
             r.mark(.failed, "Некорректный план проверки")
             return r
         }
+        let checkpoint = resume ? r.written : 0
+        if resume {
+            guard !verify, !singleFile, nextMediaFile == nil, r.full, r.directFile == nil,
+                  checkpoint > 0, checkpoint < r.target, r.map?.chunk == chunk,
+                  (r.mediaFiles?.count ?? 0) <= (r.target - 1) / chunk + 1 else {
+                r.mark(.failed, "Не удалось подтвердить точку продолжения")
+                return r
+            }
+            r.checkingPrefix = 0
+        }
         r.mismatches = 0
         r.excessBytes = 0
         r.reread = verify
         r.readTrace = WriteTrace()
         r.map = BlockMap(target: r.target, chunk: chunk)
-        if !verify { r.trace = WriteTrace(); r.directFile = nil }
+        if !verify && !resume { r.trace = WriteTrace(); r.directFile = nil }
         if verify { r.read = 0; r.verified = 0; r.readTime = 0 }
         var start = ProcessInfo.processInfo.systemUptime
         func tick() {
             let time = ProcessInfo.processInfo.systemUptime - start
-            if r.phase == .writing {
+            if r.phase == .writing && r.checkingPrefix == nil {
                 r.writeTime = time
                 let bytes = r.written; r.trace?.record(bytes: bytes, time: time)
             }
@@ -148,6 +173,10 @@ struct Engine {
             if nextMediaFile != nil {
                 guard r.full, !verify, !singleFile else { throw DiskError(EINVAL) }
                 r.mediaFiles = []
+            } else if resume && r.mediaFiles != nil {
+                dir = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+                guard dir >= 0 else { throw DiskError() }
+                try validateDirectory(dir, 0)
             } else if verify, let files = r.mediaFiles {
                 guard files.count == (r.target - 1) / chunk + 1 else { throw DiskError(EINVAL) }
                 dir = open(root.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
@@ -159,8 +188,8 @@ struct Engine {
                 let parent = root.withUnsafeFileSystemRepresentation { open($0!, O_RDONLY | O_DIRECTORY | O_NOFOLLOW) }
                 guard parent >= 0 else { throw DiskError() }
                 defer { close(parent) }
-                try validateDirectory(parent, verify ? 0 : r.target)
-                if !verify && mkdirat(parent, r.folder, 0o700) != 0 { throw DiskError() }
+                try validateDirectory(parent, verify || resume ? 0 : r.target)
+                if !verify && !resume && mkdirat(parent, r.folder, 0o700) != 0 { throw DiskError() }
                 dir = openat(parent, r.folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
                 guard dir >= 0 else { throw DiskError() }
             }
@@ -171,7 +200,7 @@ struct Engine {
                 var last = start
                 files: for base in stride(from: 0, to: r.target, by: chunk) {
                     if stopped() { throw DiskError(ECANCELED) }
-                    if writing && !singleFile && nextMediaFile == nil { try validateDirectory(dir, r.target - base) }
+                    if writing && !resume && !singleFile && nextMediaFile == nil { try validateDirectory(dir, r.target - base) }
                     let fileEnd = min(base + chunk, r.target)
                     let name = "block-\(base / chunk).bin"
                     let flags = O_NOFOLLOW | (writing ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY | O_NONBLOCK)
@@ -180,7 +209,77 @@ struct Engine {
                     var subdir: Int32 = -1
                     defer { if subdir >= 0 { close(subdir) } }
                     var fd: Int32
-                    if let generated {
+                    var firstByte = base
+                    if resume && writing {
+                        let index = base / chunk
+                        let anchor: Int32
+                        let leaf: String
+                        let known: Bool
+                        if let paths = r.mediaFiles {
+                            guard let first = paths.first else { throw DiskError(EINVAL) }
+                            known = index < paths.count
+                            let folder = try mediaParts(known ? paths[index] : first).0
+                            leaf = known ? try mediaParts(paths[index]).1 : "\(r.folder)-\(index).bin"
+                            subdir = openat(dir, folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+                            guard subdir >= 0 else { throw DiskError() }
+                            anchor = subdir
+                        } else {
+                            anchor = dir
+                            leaf = name
+                            known = base < checkpoint
+                        }
+                        if known {
+                            // Only append on the very descriptor whose complete prefix we verified.
+                            fd = openat(anchor, leaf, O_RDWR | O_APPEND | O_NONBLOCK | O_NOFOLLOW)
+                            guard fd >= 0 else { throw DiskError() }
+                            do {
+                                try validateDirectory(fd, 0)
+                                var info = stat()
+                                guard fstat(fd, &info) == 0, info.st_nlink == 1,
+                                      info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+                                      info.st_size > 0, info.st_size <= fileEnd - base,
+                                      Int(info.st_size) % mib == 0 else { throw DiskError(EINVAL) }
+                                firstByte = base + Int(info.st_size)
+                                guard firstByte >= min(fileEnd, checkpoint), firstByte == fileEnd || index + 1 >= (r.mediaFiles?.count ?? 0) else { throw DiskError(EINVAL) }
+                                for pos in stride(from: base, to: firstByte, by: mib) {
+                                    if stopped() { throw DiskError(ECANCELED) }
+                                    pattern(expected, seed: r.seed, offset: pos)
+                                    var done = 0
+                                    while done < mib {
+                                        let n = read(fd, actual.baseAddress! + done, mib - done)
+                                        if n < 0 && errno == EINTR { continue }
+                                        guard n > 0 else { throw DiskError(EIO) }
+                                        done += n
+                                    }
+                                    guard memcmp(expected.baseAddress!, actual.baseAddress!, mib) == 0 else { throw DiskError(EINVAL) }
+                                    r.checkingPrefix = pos + mib
+                                    let now = ProcessInfo.processInfo.systemUptime
+                                    if now - last > 0.25 { update(r); last = now }
+                                }
+                                var current = stat()
+                                guard fstatat(anchor, leaf, &current, AT_SYMLINK_NOFOLLOW) == 0,
+                                      current.st_dev == info.st_dev, current.st_ino == info.st_ino,
+                                      current.st_size == info.st_size, current.st_nlink == 1 else { throw DiskError(EINVAL) }
+                                if firstByte < fileEnd { try validateDirectory(fd, r.target - firstByte) }
+                            } catch { close(fd); throw error }
+                        } else {
+                            guard base >= checkpoint else { throw DiskError(EINVAL) }
+                            try validateDirectory(anchor, r.target - base)
+                            fd = openat(anchor, leaf, flags, mode_t(0o600))
+                            if fd >= 0, let first = r.mediaFiles?.first {
+                                let folder = first.components(separatedBy: "/")[0]
+                                r.mediaFiles?.append(folder + "/" + leaf)
+                            }
+                        }
+                        if fd >= 0 && firstByte >= checkpoint {
+                            r.written = firstByte
+                            if r.checkingPrefix != nil {
+                                r.checkingPrefix = nil
+                                start = ProcessInfo.processInfo.systemUptime - r.writeTime
+                                update(r)
+                            }
+                        }
+                    } else if let generated {
                         let relative = generated.pathComponents.suffix(2).joined(separator: "/")
                         guard generated.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent.uppercased() == "DCIM",
                               validMediaPath(relative) else { throw DiskError(EINVAL) }
@@ -228,7 +327,7 @@ struct Engine {
                             return r
                         }
                     }
-                    for pos in stride(from: base, to: fileEnd, by: mib) {
+                    for pos in stride(from: firstByte, to: fileEnd, by: mib) {
                         if stopped() { throw DiskError(ECANCELED) }
                         try checkIO()
                         pattern(expected, seed: r.seed, offset: pos)
@@ -316,15 +415,21 @@ struct Engine {
         } catch let e as DiskError {
             tick()
             let gone = root.withUnsafeFileSystemRepresentation { access($0!, F_OK) != 0 && errno == ENOENT }
-            r.mark(gone && e.phase == .failed ? .disconnected : e.phase, e.message)
+            if resume && (e.code == EINVAL || e.code == EEXIST || e.code == ELOOP) {
+                r.prefixRejected = true
+                r.mark(.failed, "Сохранённые данные изменились или путь занят. Продолжение заблокировано.")
+            } else {
+                r.mark(gone && e.phase == .failed ? .disconnected : e.phase, e.message)
+            }
         } catch { r.mark(.failed) }
+        r.checkingPrefix = nil
         return r
     }
 }
 
-// Cleanup is limited to the URL retained in memory from a successful run.
+// Cleanup requires a successful report and a freshly checked destination.
 // Recheck the complete per-session pattern before unlinking each ordinary file.
-func removeTestData(_ report: Report, root: URL, stopped: () -> Bool) throws {
+func removeTestData(_ report: Report, root: URL, stopped: () -> Bool, progress: (Int) -> Void = { _ in }) throws {
     guard report.phase == .passed, report.verified == report.target, report.target > 0,
           report.target % mib == 0, let chunk = report.map?.chunk, chunk > 0, chunk % mib == 0,
           report.folder.hasPrefix("DriveCheck-"), report.folder.count == 47,
@@ -352,6 +457,8 @@ func removeTestData(_ report: Report, root: URL, stopped: () -> Bool) throws {
     let expected = UnsafeMutableRawBufferPointer.allocate(byteCount: mib, alignment: 16)
     let actual = UnsafeMutableRawBufferPointer.allocate(byteCount: mib, alignment: 16)
     defer { expected.deallocate(); actual.deallocate() }
+    var lastProgress = ProcessInfo.processInfo.systemUptime
+    var removedAny = false
     for base in stride(from: 0, to: report.target, by: chunk) {
         var path = direct ? root.path : "block-\(base / chunk).bin"
         var anchor = direct ? AT_FDCWD : dir
@@ -363,6 +470,8 @@ func removeTestData(_ report: Report, root: URL, stopped: () -> Bool) throws {
         }
         defer { if report.mediaFiles != nil { close(anchor) } }
         let fd = openat(anchor, path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
+        // A previous interrupted cleanup may already have removed this entry.
+        if fd < 0 && errno == ENOENT && !direct { continue }
         guard fd >= 0 else { throw DiskError() }
         defer { close(fd) }
         let length = min(chunk, report.target - base)
@@ -380,6 +489,11 @@ func removeTestData(_ report: Report, root: URL, stopped: () -> Bool) throws {
                 done += n
             }
             guard memcmp(expected.baseAddress!, actual.baseAddress!, mib) == 0 else { throw DiskError(EINVAL) }
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - lastProgress >= 0.3 {
+                progress(pos + mib)
+                lastProgress = now
+            }
         }
         var current = stat()
         guard fstatat(anchor, path, &current, AT_SYMLINK_NOFOLLOW) == 0,
@@ -387,7 +501,9 @@ func removeTestData(_ report: Report, root: URL, stopped: () -> Bool) throws {
               current.st_size == file.st_size, current.st_nlink == 1 else { throw DiskError(EINVAL) }
         if stopped() { throw DiskError(ECANCELED) }
         guard unlinkat(anchor, path, 0) == 0 else { throw DiskError() }
+        removedAny = true
     }
+    guard removedAny else { throw DiskError(ENOENT) }
     if !direct && report.mediaFiles == nil {
         var opened = stat(), named = stat()
         guard fstat(dir, &opened) == 0, fstatat(parent, report.folder, &named, AT_SYMLINK_NOFOLLOW) == 0,

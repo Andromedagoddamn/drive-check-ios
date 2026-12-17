@@ -129,3 +129,45 @@ extension SimulatorTests {
         XCTAssertFalse(model.acceptsFolder)
     }
 }
+
+import SwiftUI
+
+extension SimulatorTests {
+    @MainActor func testBalanceLayoutEvidence() throws {
+        for width: CGFloat in [320, 744] {
+            for scheme in [ColorScheme.light, .dark] {
+                for size in [DynamicTypeSize.large, .accessibility5] {
+                    for phase in [Phase.writing, .reading] {
+                        var r = Report(device: "sim", full: true, target: 16 * 1024 * mib)
+                        r.driveName = "USB · Архив фотографий и видео"
+                        r.volumeSize = 32 * 1024 * mib
+                        r.phase = phase
+                        r.written = phase == .writing ? 707 * mib : r.target
+                        r.writeTime = Double(r.written) / Double(mib) / 5
+                        if phase == .reading {
+                            r.read = 256 * mib
+                            r.verified = r.read
+                            r.readTime = 10
+                        }
+                        let view = Balance(report: r, stopping: false)
+                            .padding(16)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .background(Color(uiColor: .systemBackground))
+                            .environment(\.colorScheme, scheme)
+                            .environment(\.dynamicTypeSize, size)
+                            .environment(\.horizontalSizeClass, width < 600 ? .compact : .regular)
+                        let renderer = ImageRenderer(content: view)
+                        renderer.proposedSize = ProposedViewSize(width: width, height: nil)
+                        let image = try XCTUnwrap(renderer.uiImage)
+                        XCTAssertLessThanOrEqual(image.size.width, width + 1)
+                        XCTAssertGreaterThan(image.size.height, 100)
+                        let shot = XCTAttachment(image: image)
+                        shot.name = "Balance-\(phase.rawValue)-\(Int(width))-\(scheme)-\(size)"
+                        shot.lifetime = .keepAlways
+                        add(shot)
+                    }
+                }
+            }
+        }
+    }
+}

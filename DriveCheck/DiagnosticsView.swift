@@ -7,16 +7,33 @@ struct TraceChart: View {
     let running: Bool
     let average: Double
     let elapsed: Double
+    var compact = false
+    @Environment(\.colorScheme) private var scheme
+    @State private var cursor: Double?
+    private var spokenValue: String {
+        if let point = nearest {
+            return String(format: "%.1f с, ", point.time) + volume(point.bytes) + ", " + speed(point.rate)
+        }
+        return trace.statistics + ". " + trace.summary(elapsed: elapsed, running: running)
+    }
+    private var nearest: WritePoint? {
+        guard let cursor else { return nil }
+        return trace.samples.min { abs($0.time - cursor) < abs($1.time - cursor) }
+    }
 
     var body: some View {
         let samples = trace.samples
-        let tint = reading ? Color.mint : Color.cyan
+        let tint = reading ? DrivePalette.success(scheme) : DrivePalette.accent(scheme)
         VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text(running ? "Сейчас" : "Средняя").font(.subheadline)
-                Spacer()
-                Text(speed(running ? samples.last?.rate ?? average : average))
-                    .monospacedDigit().foregroundStyle(tint)
+            if compact {
+                LabeledContent(reading ? "Чтение" : "Запись", value: "В среднем " + speed(average)).font(.subheadline)
+            } else {
+                HStack {
+                    Text(running ? "Сейчас" : "Средняя").font(.subheadline)
+                    Spacer()
+                    Text(speed(running ? samples.last?.rate ?? average : average))
+                        .monospacedDigit().foregroundStyle(tint)
+                }
             }
             if samples.isEmpty {
                 if running { ProgressView("Измеряем скорость…") }
@@ -31,6 +48,11 @@ struct TraceChart: View {
                                 .foregroundStyle(tint)
                         }
                     }
+                    if let point = nearest {
+                        RuleMark(x: .value("Замер", point.time)).foregroundStyle(.primary.opacity(0.6))
+                        PointMark(x: .value("Замер", point.time), y: .value("МиБ/с", point.rate / Double(mib)))
+                            .foregroundStyle(.primary)
+                    }
                     ForEach(trace.episodes ?? [], id: \.offset) { event in
                         if let start = event.started {
                             RectangleMark(xStart: .value("Начало", start), xEnd: .value("Конец", event.ended ?? elapsed))
@@ -38,15 +60,56 @@ struct TraceChart: View {
                         }
                     }
                 }
+                .chartXSelection(value: $cursor)
+                .chartYAxisLabel("МиБ/с")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(reading ? "График скорости чтения" : "График скорости записи")
+                .accessibilityValue(spokenValue)
+                .accessibilityAdjustableAction { direction in
+                    cursor = trace.adjacentTime(to: cursor, forward: direction == .increment)
+                }
+                .accessibilityAction(named: "Вернуться к сводке") { cursor = nil }
+                .accessibilityHint("Смахните вверх или вниз для выбора замера. В подробностях есть таблица.")
                 .chartXAxisLabel("Время, с")
                 .chartXScale(domain: 0...max(0.1, elapsed))
                 .chartYScale(domain: 0...max(1, (samples.map(\.rate).max() ?? 0) / Double(mib) * 1.1))
-                .frame(height: 130)
-                Text(trace.statistics).font(.caption).foregroundStyle(.secondary)
-                Text(trace.summary(elapsed: elapsed, running: running))
-                    .font(.footnote).foregroundStyle(trace.drop == nil ? Color.secondary : Color.orange)
-                if let drop = trace.latestEvent {
-                    Text("После \(volume(drop.offset)) · \(speed(drop.before)) → \(speed(drop.after))").font(.caption)
+                .frame(height: compact ? 116 : 140)
+                if let point = nearest {
+                    Text(String(format: "%.1f с · ", point.time) + volume(point.bytes) + " · " + speed(point.rate))
+                        .monospacedDigit().font(.footnote)
+                } else {
+                    Text("Проведите по графику, чтобы увидеть замер").font(.caption).foregroundStyle(.secondary)
+                }
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(trace.statistics)
+                        DisclosureGroup("Таблица замеров") {
+                            LazyVStack(alignment: .leading, spacing: 10) {
+                                ForEach(samples, id: \.time) { point in
+                                    Text(String(format: "%.1f с · ", point.time) + volume(point.bytes) + " · " + speed(point.rate))
+                                        .font(.subheadline.monospacedDigit())
+                                }
+                            }.padding(.vertical, 8)
+                        }
+                        Text(trace.summary(elapsed: elapsed, running: running))
+                        if trace.latestEvent != nil {
+                            Text("Снижение скорости само по себе не доказывает повреждение данных.")
+                            if (trace.episodeCount ?? 0) > 16 { Text("Первые 16 просадок") }
+                            ForEach(trace.episodes ?? [], id: \.offset) { event in
+                                LabeledContent(volume(event.offset), value: speed(event.before) + " → " + speed(event.after))
+                            }
+                        }
+                    }.font(.caption).padding(.vertical, 6)
+                } label: {
+                    if let event = trace.latestEvent {
+                        VStack(alignment: .leading) {
+                            Text("Просадок: \(trace.episodeCount ?? 1)").bold()
+                            Text(event.ended != nil ? "Скорость восстановилась" : running ? "Скорость снижена" : "Восстановление не зафиксировано")
+                                .foregroundStyle(event.ended != nil ? Color.secondary : DrivePalette.warning(scheme))
+                        }.font(.footnote)
+                    } else {
+                        Text("Статистика скорости").font(.footnote)
+                    }
                 }
             }
         }
@@ -55,53 +118,66 @@ struct TraceChart: View {
 
 struct DiagnosticsView: View {
     let report: Report
+    var compact = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var selected: Int?
     @State private var expanded = false
     @State private var reading = false
 
     var body: some View {
         if let write = report.trace {
-            VStack(alignment: .leading, spacing: 10) {
-                if let read = report.readTrace, report.phase == .reading || !read.points.isEmpty {
-                    Picker("Скорость", selection: $reading) {
-                        Text("Запись").tag(false)
-                        Text("Чтение").tag(true)
-                    }.pickerStyle(.segmented)
-                    TraceChart(trace: reading ? read : write, reading: reading,
-                               running: report.phase == (reading ? .reading : .writing),
-                               average: reading ? report.readRate : report.writeRate,
-                               elapsed: reading ? report.readTime : report.writeTime)
-                } else {
-                    Text("Скорость записи").font(.headline)
-                    TraceChart(trace: write, reading: false, running: report.phase == .writing,
-                               average: report.writeRate, elapsed: report.writeTime)
+            if compact {
+                let isRead = report.phase == .reading
+                TraceChart(trace: isRead ? (report.readTrace ?? WriteTrace()) : write, reading: isRead,
+                           running: true, average: isRead ? report.readRate : report.writeRate,
+                           elapsed: isRead ? report.readTime : report.writeTime, compact: true)
+                    .id(report.phase)
+            } else {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let read = report.readTrace, report.phase == .reading || !read.points.isEmpty {
+                        Picker("Скорость", selection: $reading) {
+                            Text("Запись").tag(false)
+                            Text("Чтение").tag(true)
+                        }.pickerStyle(.segmented)
+                        TraceChart(trace: reading ? read : write, reading: reading,
+                                   running: report.phase == (reading ? .reading : .writing),
+                                   average: reading ? report.readRate : report.writeRate,
+                                   elapsed: reading ? report.readTime : report.writeTime).id(reading)
+                    } else {
+                        Text("Скорость записи").font(.headline)
+                        TraceChart(trace: write, reading: false, running: report.phase == .writing,
+                                   average: report.writeRate, elapsed: report.writeTime)
+                    }
                 }
-            }
-            .onChange(of: report.phase, initial: true) { _, phase in
-                if phase == .reading { reading = true }
-                if phase == .passed || phase == .damaged { reading = false }
+                .onChange(of: report.phase, initial: true) { _, phase in
+                    if phase == .reading { reading = true }
+                    if phase == .passed || phase == .damaged { reading = false }
+                }
             }
         }
         if let map = report.map, report.phase != .writing, report.phase != .waiting {
             DisclosureGroup(isExpanded: $expanded) {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 8), spacing: 4) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 64 : 44), spacing: 4)], spacing: 4) {
                     ForEach(map.cells.indices, id: \.self) { i in
                         let cell = map.cells[i]
                         Button { selected = i } label: {
                             RoundedRectangle(cornerRadius: 4)
                                 .fill(color(cell, size: min(map.span, report.target - i * map.span)))
-                                .frame(height: 22)
-                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected == i ? Color.white : .clear, lineWidth: 2))
+                                .frame(minHeight: 44)
+                                .overlay {
+                                    if cell.wrong > 0 || cell.missing > 0 {
+                                        Image(systemName: cell.wrong > 0 ? "xmark" : "questionmark").foregroundStyle(.black)
+                                    } else if cell.checked == min(map.span, report.target - i * map.span) {
+                                        Image(systemName: "checkmark").foregroundStyle(.black)
+                                    }
+                                }
+                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected == i ? Color.primary : .clear, lineWidth: 2))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Область \(i + 1), проверено \(cell.checked) байт, отличий \(cell.wrong), отсутствует \(cell.missing)")
                     }
                 }
-                HStack {
-                    Text("● Совпало").foregroundStyle(.mint)
-                    Text("● Ошибка").foregroundStyle(.red)
-                    Text("● Нет данных").foregroundStyle(.orange)
-                }.font(.caption)
+                Text("✓ Совпало   × Ошибка   ? Нет данных").font(.caption)
                 Text("Серый — не проверено. Нажмите на область для деталей.").font(.caption).foregroundStyle(.secondary)
                 let index = selected ?? map.cells.firstIndex(where: { $0.first != nil })
                 if let i = index, map.cells.indices.contains(i) {

@@ -121,6 +121,7 @@ struct BlockMap: Codable {
 
 extension Report {
     var verdict: String {
+        if phase == .cancelled { return "Проверка остановлена" }
         guard phase == .passed else { return phase.rawValue }
         return cacheUnavailable == true ? "Совпадение с ограничениями" : "Ошибок не обнаружено"
     }
@@ -152,6 +153,17 @@ extension Report {
 }
 
 extension Report {
+    var hasVolumeIdentity: Bool {
+        let local = directFile == nil && mediaFiles == nil
+        return matchesVolume(id: local ? volumeID : fileVolumeID, size: local ? volumeSize : fileVolumeSize)
+    }
+
+    var selectionGuidance: String {
+        if let directFile { return "Выберите файл «" + directFile + "»." }
+        if mediaFiles != nil { return "Выберите папку DCIM, не открывая её подпапки." }
+        return "Выберите папку, в которой находится «" + folder + "»."
+    }
+
     func matchesVolume(id: String?, size: Int?) -> Bool {
         let uuid = directFile == nil && mediaFiles == nil ? volumeID : fileVolumeID
         let capacity = directFile == nil && mediaFiles == nil ? volumeSize : fileVolumeSize
@@ -166,6 +178,15 @@ extension Report {
 }
 
 extension WriteTrace {
+    func adjacentTime(to cursor: Double?, forward: Bool) -> Double? {
+        let values = samples
+        guard let cursor else { return forward ? values.first?.time : values.last?.time }
+        guard let index = values.indices.min(by: {
+            abs(values[$0].time - cursor) < abs(values[$1].time - cursor)
+        }) else { return nil }
+        return values[max(0, min(index + (forward ? 1 : -1), values.count - 1))].time
+    }
+
     // Older reports may contain a zero-byte sample after fsync.
     var samples: [WritePoint] { points.filter { $0.rate > 0 } }
 
@@ -193,9 +214,15 @@ extension WriteTrace {
 }
 
 extension Report {
+    var startDate: Date? {
+        if let startedAt { return startedAt }
+        guard let timestamp = events.first?.split(separator: " ").first else { return nil }
+        return try? Date(String(timestamp), strategy: .iso8601)
+    }
+
     var durationLabel: String {
         let seconds = Int((writeTime + readTime).rounded())
-        return String(format: "Время теста %d:%02d", seconds / 60, seconds % 60)
+        return String(format: "Время проверки %d:%02d", seconds / 60, seconds % 60)
     }
 
     var verificationLabel: String {
@@ -205,21 +232,97 @@ extension Report {
 
     func comparison(with history: [Report]) -> String? {
         guard phase == .passed, let id = volumeID, !id.isEmpty, let size = volumeSize else { return nil }
+        guard let startDate else { return nil }
         let prior = history.filter {
             $0.folder != folder && $0.volumeID == id && $0.volumeSize == size && $0.phase == .passed &&
             $0.target == target && $0.full == full && $0.reread == reread && $0.writeRate > 0 && $0.readRate > 0
         }
-        guard let previous = prior.first else { return nil }
-        var result = String(format: "К прошлому тесту · запись %+.0f%% · чтение %+.0f%%",
+        let older = prior.compactMap { item -> (Date, Report)? in
+            guard let date = item.startDate, date < startDate else { return nil }
+            return (date, item)
+        }
+        guard let previous = older.max(by: { $0.0 < $1.0 })?.1 else { return nil }
+        var result = String(format: "К прошлой проверке · запись %+.0f%% · чтение %+.0f%%",
                             (writeRate / previous.writeRate - 1) * 100, (readRate / previous.readRate - 1) * 100)
         if let offset = trace?.drop?.offset {
-            let comparable = prior.compactMap(\.trace).filter { $0.samples.count >= 10 || $0.drop != nil }
+            let comparable = older.compactMap { $0.1.trace }.filter { $0.samples.count >= 10 || $0.drop != nil }
             let tolerance = max(4 * mib, offset / 10)
             let matches = comparable.filter { abs(($0.drop?.offset ?? -tolerance - 1) - offset) <= tolerance }
             if !comparable.isEmpty {
-                result += "\nПросадка около \(offset / mib) МиБ в \(matches.count + 1) из \(comparable.count + 1) тестов (±\(tolerance / mib) МиБ)."
+                result += "\nПросадка около \(offset / mib) МиБ в \(matches.count + 1) из \(comparable.count + 1) проверок (±\(tolerance / mib) МиБ)."
             }
         }
         return result
+    }
+}
+
+// Progress counts I/O, not time or verified capacity. A full run pauses between passes.
+extension Report {
+    var stageBytes: Int { phase == .writing ? written : read }
+    var stageFraction: Double { min(1, Double(stageBytes) / Double(max(1, target))) }
+    var ioFraction: Double {
+        min(1, (Double(written) + Double(read)) / (2 * Double(max(1, target))))
+    }
+
+    var stageEstimate: String {
+        let writing = phase == .writing
+        let elapsed = writing ? writeTime : readTime
+        let rate = writing ? writeRate : readRate
+        guard stageBytes < target else { return "Завершаем…" }
+        guard elapsed >= 5, rate > 0 else { return "Считаем…" }
+        let rates = (writing ? trace : readTrace)?.points.suffix(12).map(\.rate).sorted() ?? []
+        let stable = rates.count >= 6 && rates[rates.count - 2] <= rates[1] * 1.4
+        let seconds = Double(target - stageBytes) / rate
+        if seconds < 60 { return "< 1 мин" }
+        let step = stable || seconds < 600 ? 1.0 : 5.0
+        let minutes = Int((seconds / 60 / step).rounded() * step)
+        let hours = minutes / 60
+        let rest = minutes % 60
+        if hours == 0 { return "≈ \(rest) мин" }
+        return rest == 0 ? "≈ \(hours) ч" : "≈ \(hours) ч \(rest) мин"
+    }
+}
+
+extension Report {
+    var recoveryAdvice: String? {
+        if prefixRejected == true { return "Содержимое или имя файла изменилось. Продолжение заблокировано. Проверьте диск и сохраните важные данные." }
+        switch phase {
+        case .disconnected: return "Проверьте кабель и питание хаба. Подключите тот же диск."
+        case .failed: return "Проверьте доступ в «Файлах» и исходную папку. Не меняйте содержимое тестовых файлов."
+        case .space: return "Не хватает места для записи и резерва. Проверьте свободное место на диске."
+        case .cancelled, .interrupted:
+            if canRecover {
+                return written == target ? "Запись сохранена. Извлеките и подключите диск заново для сверки." : "Перед продолжением проверим записанную часть."
+            }
+            return "Проверка прервана. Сохранённых данных недостаточно для продолжения."
+        default: return nil
+        }
+    }
+}
+
+// A new run must have a durable record before it can create files on the drive.
+enum ReportJournal {
+    static func load(at url: URL) throws -> (reports: [Report], backup: URL?) {
+        let data = try Data(contentsOf: url)
+        do {
+            return (try JSONDecoder().decode([Report].self, from: data), nil)
+        } catch is DecodingError {
+            let backup = url.deletingLastPathComponent().appendingPathComponent("reports-\(UUID().uuidString).backup")
+            try FileManager.default.moveItem(at: url, to: backup)
+            return ([], backup)
+        }
+    }
+
+    static func starting(_ report: Report, in history: [Report], at url: URL) throws -> [Report] {
+        var next = [report] + history
+        while next.count > 100 {
+            guard let index = next.indices.dropFirst().last(where: {
+                let item = next[$0]
+                return item.cleaned == true || (item.written == 0 && item.mediaFiles?.isEmpty != false && item.directFile == nil && !item.phase.running)
+            }) else { break }
+            next.remove(at: index)
+        }
+        try JSONEncoder().encode(next).write(to: url, options: .atomic)
+        return next
     }
 }

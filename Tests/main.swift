@@ -153,7 +153,9 @@ var a = directResult
 a.volumeID = "a"
 a.volumeSize = 512*mib
 a.trace = recovered
+a.startedAt = Date(timeIntervalSince1970: 1000)
 var b = a
+b.startedAt = Date(timeIntervalSince1970: 900)
 b.folder = input().folder
 precondition(a.comparison(with: [b])?.contains("2 из 2") == true)
 b.volumeID = "other"
@@ -180,6 +182,30 @@ var noCache = truncated
 noCache.cacheError = { _ in EINVAL }
 let pending = noCache.run(direct, root: secondURL, singleFile: true)
 precondition(pending.phase == .waiting && pending.verified == direct.target)
+var cancelledFile = pending
+cancelledFile.mark(.cancelled)
+cancelledFile.fileVolumeSize = 32 * 1024 * mib
+let restoredFile = try JSONDecoder().decode(Report.self, from: JSONEncoder().encode(cancelledFile))
+precondition(restoredFile.canRecover)
+precondition(noCache.run(restoredFile, root: secondURL, verify: true, singleFile: true).phase == .passed)
+cancelledFile.written -= 1
+precondition(!cancelledFile.canRecover)
+cancelledFile = restoredFile
+cancelledFile.fileVolumeSize = nil
+cancelledFile.fileVolumeID = nil
+precondition(!cancelledFile.canRecover)
+cancelledFile.fileVolumeID = ""
+cancelledFile.fileVolumeSize = 0
+precondition(!cancelledFile.canRecover && !cancelledFile.hasVolumeIdentity)
+precondition(restoredFile.selectionGuidance.contains("IMG_0002.BIN"))
+var folderHint = input()
+precondition(folderHint.selectionGuidance.contains(folderHint.folder))
+folderHint.mediaFiles = ["100APPLE/IMG_0001.BIN"]
+precondition(folderHint.selectionGuidance.contains("DCIM") && !folderHint.selectionGuidance.contains("IMG_"))
+cancelledFile = restoredFile
+cancelledFile.cleaned = true
+precondition(!cancelledFile.canRecover)
+print("Legacy single-file recovery guards OK")
 let again = noCache.run(pending, root: secondURL, verify: true, singleFile: true)
 precondition(again.phase == .passed && again.reread == true && again.verdict.contains("ограничениями"))
 precondition(noCache.run(pending, root: directURL, verify: true, singleFile: true).phase == .failed)
@@ -231,3 +257,137 @@ try removeTestData(verifiedMedia, root: dcim, stopped: { false })
 let preserved = try fm.contentsOfDirectory(atPath: images.path)
 precondition(preserved == ["IMG_0010.jpg"])
 print("Full DCIM test: 3 files, final partial block, verified after reload, cleanup and collision OK")
+
+var progressReport = input()
+progressReport.phase = .writing
+progressReport.written = progressReport.target / 2
+precondition(progressReport.stageFraction == 0.5 && progressReport.ioFraction == 0.25)
+precondition(progressReport.stageEstimate == "Считаем…")
+progressReport.writeTime = 120
+precondition(progressReport.stageEstimate == "≈ 2 мин")
+progressReport.written = progressReport.target
+progressReport.phase = .reading
+precondition(progressReport.stageFraction == 0 && progressReport.ioFraction == 0.5)
+progressReport.read = progressReport.target
+precondition(progressReport.ioFraction == 1 && progressReport.stageEstimate == "Завершаем…")
+print("Balance progress OK")
+progressReport.phase = .writing
+progressReport.written = progressReport.target / 2
+progressReport.writeTime = 763
+precondition(progressReport.stageEstimate == "≈ 15 мин")
+var steadyTrace = WriteTrace()
+for i in 1...8 { steadyTrace.record(bytes: i * mib, time: Double(i)) }
+progressReport.trace = steadyTrace
+precondition(progressReport.stageEstimate == "≈ 13 мин")
+progressReport.writeTime = 8
+precondition(progressReport.stageEstimate == "< 1 мин")
+print("Adaptive ETA OK")
+
+for onCamera in [false, true] {
+    var writer = onCamera ? multi : truncated
+    var ticks = 0
+    writer.checkIO = {
+        ticks += 1
+        if ticks == 4 { throw DiskError(ECANCELED) }
+    }
+    var session = input()
+    session.volumeID = "test-volume"
+    let partial = writer.run(session, root: root)
+    precondition(partial.canRecover && partial.written == 3*mib)
+    let checkpoint = try JSONDecoder().decode(Report.self, from: JSONEncoder().encode(partial))
+    let source = onCamera ? dcim : root
+    var wrong = checkpoint
+    wrong.seed ^= 1
+    precondition(truncated.run(wrong, root: source, resume: true).phase == .failed)
+    let continued = truncated.run(checkpoint, root: source, resume: true)
+    precondition(continued.phase == .waiting && continued.written == session.target, continued.log)
+    var earlyExit = continued
+    earlyExit.map = nil
+    earlyExit.mark(.interrupted)
+    let reopened = try JSONDecoder().decode(Report.self, from: JSONEncoder().encode(earlyExit))
+    precondition(reopened.canRecover)
+    earlyExit.written -= mib
+    precondition(!earlyExit.canRecover)
+    let checked = truncated.run(reopened, root: source, verify: true)
+    precondition(checked.phase == .passed && checked.verified == session.target)
+    try removeTestData(checked, root: source, stopped: { false })
+}
+print("Recovered folder + DCIM, early read interruption, rejected wrong seed OK")
+
+let retryWritten = truncated.run(input(), root: root)
+let retryPassed = truncated.run(retryWritten, root: root, verify: true)
+let retryDir = root.appendingPathComponent(retryPassed.folder)
+let retryFirst = retryDir.appendingPathComponent("block-0.bin")
+do {
+    try removeTestData(retryPassed, root: root, stopped: { !fm.fileExists(atPath: retryFirst.path) })
+    preconditionFailure("Interrupted cleanup was marked complete")
+} catch let e as DiskError { precondition(e.code == ECANCELED) }
+try removeTestData(retryPassed, root: root, stopped: { false })
+precondition(!fm.fileExists(atPath: retryDir.path))
+do {
+    try removeTestData(verifiedMedia, root: dcim, stopped: { false })
+    preconditionFailure("Empty DCIM reported as a successful cleanup")
+} catch let e as DiskError { precondition(e.code == ENOENT) }
+print("Cleanup retry and absent files OK")
+
+var historical = a
+historical.startedAt = nil
+historical.events = ["2026-12-16T03:05:59Z Запись"]
+precondition(historical.startDate != nil)
+var earlier = a
+earlier.folder = input().folder
+earlier.startedAt = Date(timeIntervalSince1970: 910)
+earlier.writeTime = a.writeTime * 2
+var newer = earlier
+newer.folder = input().folder
+newer.startedAt = Date(timeIntervalSince1970: 1100)
+var newest = newer
+newest.folder = input().folder
+newest.startedAt = Date(timeIntervalSince1970: 1200)
+precondition(a.comparison(with: [a, newest, newer]) == nil)
+precondition(a.comparison(with: [a, newest, newer, earlier]) == a.comparison(with: [earlier]))
+print("Legacy timestamps and chronological comparison OK")
+
+do {
+    let journal = root.appendingPathComponent("journal.json")
+    var pendingRun = input()
+    pendingRun.written = pendingRun.target
+    pendingRun.mark(.waiting)
+    var finished = input()
+    finished.mark(.passed)
+    finished.cleaned = true
+    let current = input()
+    let saved = try ReportJournal.starting(current, in: Array(repeating: finished, count: 99) + [pendingRun], at: journal)
+    precondition(saved.count == 100 && saved.last?.folder == pendingRun.folder)
+    let loaded = try JSONDecoder().decode([Report].self, from: Data(contentsOf: journal))
+    precondition(loaded.first?.folder == current.folder && loaded.last?.folder == pendingRun.folder)
+    do {
+        _ = try ReportJournal.starting(current, in: loaded, at: journal.appendingPathComponent("unwritable"))
+        preconditionFailure("An unavailable journal must prevent starting")
+    } catch {}
+    let valid = try ReportJournal.load(at: journal)
+    precondition(valid.backup == nil && valid.reports.count == 100)
+    let invalid = Data("[{".utf8)
+    try invalid.write(to: journal)
+    let isolated = try ReportJournal.load(at: journal)
+    precondition(isolated.reports.isEmpty && isolated.backup != nil)
+    _ = try ReportJournal.starting(current, in: isolated.reports, at: journal)
+    let original = try Data(contentsOf: isolated.backup!)
+    precondition(original == invalid)
+    try fm.removeItem(at: isolated.backup!)
+    try fm.removeItem(at: journal)
+    print("Journal preflight, retention and corrupt backup OK")
+}
+
+do {
+    var series = WriteTrace()
+    precondition(series.adjacentTime(to: nil, forward: true) == nil)
+    series.points = [1, 2, 4, 7].map { WritePoint(time: Double($0), bytes: $0 * mib, rate: $0 == 2 ? 0 : Double(mib)) }
+    precondition(series.adjacentTime(to: nil, forward: true) == 1)
+    precondition(series.adjacentTime(to: nil, forward: false) == 7)
+    precondition(series.adjacentTime(to: 1, forward: true) == 4)
+    precondition(series.adjacentTime(to: 3.9, forward: false) == 1)
+    precondition(series.adjacentTime(to: 7, forward: true) == 7)
+    precondition(series.adjacentTime(to: 1, forward: false) == 1)
+    print("Accessible chart traversal and bounds OK")
+}

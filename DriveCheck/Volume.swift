@@ -64,7 +64,7 @@ struct ExternalVolume {
 }
 
 func coordinatedRun(_ input: Report, url: URL, verify: Bool, device: dev_t?,
-                    token: StopFlag, update: @escaping (Report) -> Void) -> Report {
+                    token: StopFlag, resume: Bool = false, update: @escaping (Report) -> Void) -> Report {
     var result = input
     var error: NSError?
     let coordinator = NSFileCoordinator(filePresenter: nil)
@@ -77,7 +77,7 @@ func coordinatedRun(_ input: Report, url: URL, verify: Bool, device: dev_t?,
             guard input.matchesVolume(id: volume.uuid, size: volume.total), verify || volume.device == device else { throw DiskError(ENODEV) }
             let engine = Engine(stopped: { token.stopped }, update: update,
                                 validateDirectory: volume.validate)
-            result = engine.run(input, root: location, verify: verify, singleFile: single)
+            result = engine.run(input, root: location, verify: verify, singleFile: single, resume: resume)
         } catch {
             result.mark(.failed, error is DiskError ? "Диск изменился. Выберите папку заново." : error.localizedDescription)
         }

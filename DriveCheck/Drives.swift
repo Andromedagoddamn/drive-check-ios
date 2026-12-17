@@ -19,9 +19,9 @@ struct DriveChoice: Identifiable {
 
     func capacityLabel(compact: Bool = false) -> String {
         guard free >= 0 else { return "Объём неизвестен" }
-        let available = ByteCountFormatter.string(fromByteCount: Int64(free), countStyle: .file)
+        let available = volume(free)
         guard let total, total > 0 else { return "Свободно " + available }
-        let size = ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file)
+        let size = volume(total)
         return compact ? available + " / " + size : "Свободно " + available + " из " + size
     }
 
@@ -50,10 +50,14 @@ struct DriveChoice: Identifiable {
 
 struct DriveBar: View {
     @ObservedObject var model: Model
-    @Binding var picker: Bool
     @Binding var confirm: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    @Environment(\.colorScheme) private var scheme
+    @State private var showList = false
 
     private func move(_ step: Int) {
         let choices = model.drives
@@ -71,10 +75,10 @@ struct DriveBar: View {
                     Image(systemName: "externaldrive").font(.caption)
                 }
                 Image(systemName: previous ? "chevron.left" : "chevron.right")
-                    .font(.caption.bold()).foregroundStyle(.cyan)
+                    .font(.caption.bold()).foregroundStyle(.tint)
             }
             .frame(width: 36, height: 48)
-            .background(Color.white.opacity(0.08), in: UnevenRoundedRectangle(
+            .background(Color.primary.opacity(0.08), in: UnevenRoundedRectangle(
                 topLeadingRadius: previous ? 3 : 13, bottomLeadingRadius: previous ? 3 : 13,
                 bottomTrailingRadius: previous ? 13 : 3, topTrailingRadius: previous ? 13 : 3))
             .frame(width: 44)
@@ -88,7 +92,7 @@ struct DriveBar: View {
             HStack(spacing: 4) {
                 Text(disk.name).font(.subheadline.bold()).lineLimit(1).truncationMode(.middle)
                 Image(systemName: disk.permissionNeeded ? "lock.fill" : "checkmark.circle.fill")
-                    .font(.caption2).foregroundStyle(disk.permissionNeeded ? Color.orange : Color.mint)
+                    .font(.caption2).foregroundStyle(disk.permissionNeeded ? DrivePalette.warning(scheme) : DrivePalette.success(scheme))
                     .accessibilityLabel(disk.permissionNeeded ? "Нужно разрешение" : "Доступ разрешён")
                 Spacer(minLength: 0)
                 if model.drives.count > 1 {
@@ -110,16 +114,80 @@ struct DriveBar: View {
         }
         .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
         .padding(.horizontal, 9).padding(.vertical, 4)
-        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+        .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .combine)
         .accessibilityAdjustableAction { direction in move(direction == .increment ? 1 : -1) }
     }
 
     var body: some View {
+        Group {
+            if typeSize.isAccessibilitySize || (model.drives.count > 2 && typeSize >= .xLarge) {
+                VStack(spacing: 6) {
+                    if let disk = model.current {
+                        Text(disk.name).font(.headline).lineLimit(2).truncationMode(.middle)
+                            .accessibilityLabel("Выбран диск " + disk.name + ". " + disk.capacityLabel())
+                    }
+                    if typeSize.isAccessibilitySize {
+                        listButton
+                        startButton
+                    } else {
+                        HStack { listButton; startButton }
+                    }
+                }
+            } else {
+                compactBar
+            }
+        }
+        .sheet(isPresented: $showList) {
+            NavigationStack {
+                List(model.drives) { item in
+                    Button {
+                        model.currentID = item.id
+                        showList = false
+                    } label: {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label(item.name, systemImage: item.id == model.currentID ? "checkmark.circle.fill" : "externaldrive")
+                                .font(.headline).fixedSize(horizontal: false, vertical: true)
+                            Text(item.capacityLabel()).foregroundStyle(.secondary)
+                            if let folder = item.url { Text(folder.lastPathComponent).font(.footnote) }
+                        }.frame(minHeight: 44)
+                    }
+                    .accessibilityAddTraits(item.id == model.currentID ? .isSelected : [])
+                }
+                .navigationTitle("Накопители")
+                .toolbar { Button("Готово") { showList = false } }
+            }
+        }
+    }
+
+    private var startButton: some View {
+        Button {
+            model.prepareStart()
+            confirm = true
+        } label: {
+            Text("Старт").font(.headline).padding(.horizontal, 15).frame(minHeight: 44)
+                .foregroundStyle(scheme == .dark ? Color.black : Color.white)
+                .background(DrivePalette.accent(scheme), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Начать проверку · " + model.volumeName)
+        .accessibilityHint(model.target > 0 ? "Подтвердите запись " + volume(model.target) : "Проверьте доступ и свободное место")
+        .disabled(model.target == 0).opacity(model.target == 0 ? 0.55 : 1)
+    }
+
+    private var listButton: some View {
+        Button { showList = true } label: {
+            if typeSize.isAccessibilitySize {
+                Label("Все диски", systemImage: "list.bullet").frame(minHeight: 44)
+            } else {
+                Image(systemName: "list.bullet").frame(width: 44, height: 44)
+            }
+        }.buttonStyle(.plain).accessibilityLabel("Все диски и объёмы")
+    }
+
+    private var compactBar: some View {
         HStack(spacing: 0) {
-            Button { picker = true } label: {
-                Image(systemName: "folder.badge.plus").frame(width: 44, height: 44)
-            }.accessibilityLabel("Выбрать папку вручную")
+            listButton
             if model.drives.isEmpty {
                 HStack {
                     if model.searching { ProgressView().controlSize(.small) }
@@ -146,15 +214,7 @@ struct DriveBar: View {
                 })
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.currentID)
             }
-            Button {
-                model.prepareStart()
-                confirm = true
-            } label: {
-                Text("Старт").font(.subheadline.bold()).foregroundStyle(.black)
-                    .padding(.horizontal, 14).frame(height: 42)
-                    .background(Color(red: 0.62, green: 0.92, blue: 0.95), in: Capsule())
-                    .frame(minHeight: 44)
-            }.disabled(model.target == 0).opacity(model.target == 0 ? 0.4 : 1)
+            startButton
         }.buttonStyle(.plain).padding(.horizontal, 6).padding(.vertical, 4)
         .background(.regularMaterial, in: Capsule())
     }

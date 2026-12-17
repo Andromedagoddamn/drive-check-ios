@@ -148,6 +148,8 @@ final class Model: ObservableObject {
     @Published var stopping = false
     private var flag = StopFlag()
     private let file = URL.applicationSupportDirectory.appending(path: "reports.json")
+    private var journalUnavailable = false
+    private var savedMediaCount: Int?
     private var lastSave = Date.distantPast
     var target: Int { Report.plan(free: free, full: true) }
 
@@ -155,18 +157,28 @@ final class Model: ObservableObject {
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             if FileManager.default.fileExists(atPath: file.path) {
-                history = try JSONDecoder().decode([Report].self, from: Data(contentsOf: file))
+                let loaded = try ReportJournal.load(at: file)
+                history = loaded.reports
+                if loaded.backup != nil {
+                    issue = "Не удалось прочитать старый журнал. Оригинал сохранён отдельно в приложении. Начат новый журнал. Файлы прошлых проверок на диске остались без изменений."
+                }
                 if history.first?.phase.running == true {
+                    history[0].checkingPrefix = nil
                     history[0].mark(.interrupted)
                     save()
                 }
                 report = history.first
             }
-        } catch { issue = "Не удалось открыть журнал. \((error as NSError).code)" }
+        } catch {
+            journalUnavailable = true
+            issue = "Не удалось открыть журнал. Существующие записи сохранены. Проверьте свободное место на устройстве и перезапустите DriveCheck. Код \((error as NSError).code)"
+        }
     }
     private func save() {
+        guard !journalUnavailable else { return }
         do {
             try JSONEncoder().encode(history).write(to: file, options: .atomic)
+            savedMediaCount = history.first?.mediaFiles?.count
             lastSave = Date()
         } catch { issue = "Журнал не сохранён. Код \((error as NSError).code)" }
     }
@@ -179,22 +191,27 @@ final class Model: ObservableObject {
             }
             backgroundStop = false
         }
+        if !value.phase.running { value.checkingPrefix = nil }
         let changed = report?.phase != value.phase
         if changed { recordConnection("Этап: " + value.phase.rawValue) }
         report = value
         history[0] = value
-        if changed || !value.phase.running || Date().timeIntervalSince(lastSave) > 2 { save() }
+        if changed || value.mediaFiles?.count != savedMediaCount || !value.phase.running || Date().timeIntervalSince(lastSave) > 2 { save() }
         UIApplication.shared.isIdleTimerDisabled = value.phase.running
         if !value.phase.running { stopping = false }
     }
-    func select(_ url: URL) {
+    func select(_ url: URL, recovery: Bool = false) {
         guard !selecting, report?.phase.running != true else { return }
-        let waiting = report?.phase == .waiting ? report : nil
+        guard !cleaning else { return }
+        let restoreClean = recovery && canRestoreCleanup
+        guard !recovery || restoreClean || report?.canRecover == true else { return }
+        let waiting = (recovery || report?.phase == .waiting) ? report : nil
+        let resumeWrite = recovery && !restoreClean && waiting?.written != waiting?.target
         revision += 1
         let scoped = url.startAccessingSecurityScopedResource()
         selecting = true
         DispatchQueue.global(qos: .userInitiated).async {
-            let probe = Result { try ExternalVolume(url, writing: waiting == nil, file: waiting?.directFile != nil) }
+            let probe = Result { try ExternalVolume(url, writing: waiting == nil || restoreClean || resumeWrite, file: waiting?.directFile != nil) }
             let found = waiting.map { value in
                 if value.mediaFiles != nil { return url.lastPathComponent.uppercased() == "DCIM" }
                 if value.directFile != nil { return value.matchesFile(url) }
@@ -209,14 +226,19 @@ final class Model: ObservableObject {
                     return
                 }
                 if let waiting {
-                    guard self.report?.phase == .waiting else { return }
+                    guard self.report?.folder == waiting.folder, self.report?.phase == waiting.phase else { return }
                     guard waiting.matchesVolume(id: volume.uuid, size: volume.total) else {
                         self.issue = "Выбран другой том. Подключите исходный накопитель."
                         return
                     }
-                    guard found else { self.issue = "Выберите исходный тестовый файл или папку на диске."; return }
-                    self.recordConnection("Повторное чтение · том проверен")
-                    self.launch(waiting, url, verify: true)
+                    guard found else { self.issue = waiting.selectionGuidance; return }
+                    self.recordConnection("Исходный том и расположение проверены")
+                    if restoreClean {
+                        self.cleanupURL = url
+                        self.issue = "Доступ восстановлен. Нажмите «Удалить тестовые данные», чтобы начать сверку перед удалением."
+                    } else {
+                        self.launch(waiting, url, verify: !resumeWrite, resumeDevice: resumeWrite ? volume.device : nil)
+                    }
                 } else {
                     self.recordConnection("Внешняя папка проверена")
                     self.folders.removeAll { $0.path == url.path }
@@ -277,13 +299,22 @@ final class Model: ObservableObject {
         let build = info?["CFBundleVersion"] as? String ?? "?"
         let device = "\(version) (\(build)) · \(model) · \(ProcessInfo.processInfo.operatingSystemVersionString)"
         var r = Report(device: device, full: true, target: confirmedBytes)
+        r.startedAt = Date()
         if let selection, currentID != selection.path { r.volumeID = currentID }
         r.volumeSize = current?.total
         r.driveName = current?.name
         if let storage { r.volumeID = storage.uuid?.uuidString.lowercased() }
+        guard !journalUnavailable else {
+            issue = "Запись не начата. Журнал недоступен. Перезапустите приложение, чтобы повторить загрузку."
+            return
+        }
+        do {
+            history = try ReportJournal.starting(r, in: history, at: file)
+        } catch {
+            issue = "Запись на диск не начата. Не удалось сохранить журнал. Проверьте свободное место на устройстве и повторите попытку. Код \((error as NSError).code)"
+            return
+        }
         cleanupURL = nil
-        history.insert(r, at: 0)
-        if history.count > 100 { history.removeLast(history.count - 100) }
         let initialReport = r
         if let storage {
             let token = StopFlag()
@@ -299,18 +330,27 @@ final class Model: ObservableObject {
             launch(r, url, verify: false)
         }
     }
-    private func launch(_ input: Report, _ url: URL, verify: Bool) {
+    private func launch(_ input: Report, _ url: URL, verify: Bool, resumeDevice: dev_t? = nil) {
         var next = input
         let scoped = url.startAccessingSecurityScopedResource()
+        next.checkingPrefix = resumeDevice == nil ? nil : 0
         next.phase = verify ? .reading : .writing
-        if verify { next.read = 0; next.verified = 0; next.readTime = 0; next.readTrace = nil; next.map = nil }
+        if verify {
+            next.read = 0
+            next.verified = 0
+            next.readTime = 0
+            next.readTrace = nil
+            next.mismatches = 0
+            next.excessBytes = 0
+            next.map = nil
+        }
         receive(next)
         let initial = next
         let token = StopFlag()
         flag = token
-        let device = deviceID
+        let device = resumeDevice ?? deviceID
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = coordinatedRun(initial, url: url, verify: verify, device: device, token: token) { value in
+            let result = coordinatedRun(initial, url: url, verify: verify, device: device, token: token, resume: resumeDevice != nil) { value in
                 DispatchQueue.main.async { self.receive(value) }
             }
             if scoped { url.stopAccessingSecurityScopedResource() }
@@ -328,10 +368,18 @@ final class Model: ObservableObject {
     }
     @Published private var cleanupURL: URL?
     @Published var cleaning = false
+    @Published private(set) var cleanupBytes = 0
+    var canRestoreCleanup: Bool {
+        guard let r = report, !cleaning, cleanupURL == nil, r.phase == .passed,
+              r.cleaned != true, r.verified == r.target, r.map != nil else { return false }
+        return r.hasVolumeIdentity
+    }
+
     var canClean: Bool { cleanupURL != nil && report?.phase == .passed && !cleaning }
 
     func clean() {
         guard canClean, let url = cleanupURL, let currentReport = report else { return }
+        cleanupBytes = 0
         cleaning = true
         let token = StopFlag()
         flag = token
@@ -348,7 +396,9 @@ final class Model: ObservableObject {
                 do {
                     let volume = try ExternalVolume(location, writing: true, file: currentReport.directFile != nil)
                     guard currentReport.matchesVolume(id: volume.uuid, size: volume.total) else { return }
-                    try removeTestData(currentReport, root: location, stopped: { token.stopped })
+                    try removeTestData(currentReport, root: location, stopped: { token.stopped }) { bytes in
+                        DispatchQueue.main.async { self.cleanupBytes = bytes }
+                    }
                     completed = true
                 } catch { return }
             }
@@ -376,6 +426,16 @@ final class Model: ObservableObject {
         lastConnection = ""
         history.removeAll()
         reset()
+        save()
+    }
+
+    func reopen(_ previous: Report) {
+        guard !cleaning, !selecting, report?.phase.running != true, report?.phase != .waiting,
+              let index = history.firstIndex(where: { $0.folder == previous.folder }) else { return }
+        if report?.folder != previous.folder { cleanupURL = nil }
+        let restored = history.remove(at: index)
+        history.insert(restored, at: 0)
+        report = restored
         save()
     }
 
