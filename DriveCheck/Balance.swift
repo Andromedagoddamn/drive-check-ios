@@ -25,7 +25,7 @@ struct Balance: View {
 
     private func metric(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(.footnote).foregroundStyle(.secondary)
+            Text(label).font(.footnote).foregroundStyle(DrivePalette.detail(scheme))
             Text(value).font(.title2.bold()).monospacedDigit()
                 .contentTransition(.numericText())
                 .animation(reducedMotion ? nil : .easeOut(duration: 0.18), value: value)
@@ -37,15 +37,23 @@ struct Balance: View {
         typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout())
     }
 
+    private var diskHeader: some View {
+        headerLayout {
+            if typeSize.isAccessibilitySize {
+                Text(report.driveName ?? "Накопитель").font(.footnote.bold())
+            } else {
+                Label(report.driveName ?? "Накопитель", systemImage: "externaldrive").font(.headline)
+                Spacer()
+            }
+            if let size = report.volumeSize, size > 0 {
+                Text("Всего \(volume(size))").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
+            }
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
-            headerLayout {
-                Label(report.driveName ?? "Накопитель", systemImage: "externaldrive").font(.headline)
-                if !typeSize.isAccessibilitySize { Spacer() }
-                if let size = report.volumeSize, size > 0 {
-                    Text("Всего \(volume(size))").font(.caption).foregroundStyle(.secondary)
-                }
-            }
+            if !typeSize.isAccessibilitySize { diskHeader }
             if stalled && !stopping {
                 Label("Нет прогресса более 15 с. Ждём ответа накопителя. Не отключайте диск.", systemImage: "clock")
                     .foregroundStyle(DrivePalette.warning(scheme)).font(.footnote)
@@ -64,7 +72,9 @@ struct Balance: View {
                 headerLayout {
                     Text(writing ? "1 · Запись" : "2 · Чтение и сверка").bold().foregroundStyle(tint)
                     if !typeSize.isAccessibilitySize { Spacer() }
-                    Text(writing ? "Далее · Чтение и сверка" : "Запись завершена").foregroundStyle(.secondary)
+                    if !typeSize.isAccessibilitySize {
+                        Text(writing ? "Далее · Чтение и сверка" : "Запись завершена").foregroundStyle(DrivePalette.detail(scheme))
+                    }
                 }.font(.footnote)
                 VStack(alignment: .leading, spacing: 9) {
                     Text(report.stageFraction, format: .percent.precision(.fractionLength(1)))
@@ -75,7 +85,7 @@ struct Balance: View {
                     Text("\(writing ? "Записано" : "Прочитано") \(volume(report.stageBytes)) из \(volume(report.target))")
                         .font(.subheadline)
                     Text("Оба этапа по объёму · \(report.ioFraction.formatted(.percent.precision(.fractionLength(1))))")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(DrivePalette.detail(scheme))
                 }
                 let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
                 layout {
@@ -84,11 +94,14 @@ struct Balance: View {
                     metric("Сейчас, МиБ/с", currentSpeed)
                 }
                 if writing && report.full {
-                    Label("После записи переподключите диск", systemImage: "cable.connector")
-                        .font(.subheadline)
+                    if typeSize.isAccessibilitySize {
+                        Text("После записи — сверка. Ждите команды.").font(.footnote)
+                    } else {
+                        Label("После записи переподключите диск", systemImage: "cable.connector").font(.subheadline)
+                    }
                 }
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(report.durationLabel).font(.footnote).foregroundStyle(.secondary)
+                    Text(report.durationLabel).font(.footnote).foregroundStyle(DrivePalette.detail(scheme))
                     DiagnosticsView(report: report, compact: true)
                     if let wrong = report.mismatches, wrong > 0 {
                         Text("Несовпавших байт: \(wrong)").foregroundStyle(DrivePalette.warning(scheme))
@@ -99,6 +112,7 @@ struct Balance: View {
                 }
                 .padding(.top, 6)
             }
+            if typeSize.isAccessibilitySize { diskHeader }
         }
         .padding(15)
         .background(LinearGradient(colors: backdrop, startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 24))

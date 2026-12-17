@@ -9,6 +9,8 @@ struct TraceChart: View {
     let elapsed: Double
     var compact = false
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.dynamicTypeSize) private var textSize
+    @ScaledMetric(relativeTo: .caption) private var plotHeight: CGFloat = 130
     @State private var cursor: Double?
     private var spokenValue: String {
         if let point = nearest {
@@ -25,7 +27,13 @@ struct TraceChart: View {
         let samples = trace.samples
         let tint = reading ? DrivePalette.success(scheme) : DrivePalette.accent(scheme)
         VStack(alignment: .leading, spacing: 9) {
-            if compact {
+            if textSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(compact || !running ? "В среднем" : "Сейчас")
+                    Text(speed(compact || !running ? average : samples.last?.rate ?? average))
+                        .monospacedDigit().foregroundStyle(tint)
+                }.font(.subheadline)
+            } else if compact {
                 LabeledContent(reading ? "Чтение" : "Запись", value: "В среднем " + speed(average)).font(.subheadline)
             } else {
                 HStack {
@@ -37,7 +45,7 @@ struct TraceChart: View {
             }
             if samples.isEmpty {
                 if running { ProgressView("Измеряем скорость…") }
-                else { Text("Нет замеров").foregroundStyle(.secondary) }
+                else { Text("Нет замеров").foregroundStyle(DrivePalette.detail(scheme)) }
             } else {
                 Chart {
                     ForEach(samples, id: \.time) { point in
@@ -61,7 +69,8 @@ struct TraceChart: View {
                     }
                 }
                 .chartXSelection(value: $cursor)
-                .chartYAxisLabel("МиБ/с")
+                .chartYAxis(textSize.isAccessibilitySize ? .hidden : .automatic)
+                .chartXAxis(textSize.isAccessibilitySize ? .hidden : .automatic)
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(reading ? "График скорости чтения" : "График скорости записи")
                 .accessibilityValue(spokenValue)
@@ -70,15 +79,21 @@ struct TraceChart: View {
                 }
                 .accessibilityAction(named: "Вернуться к сводке") { cursor = nil }
                 .accessibilityHint("Смахните вверх или вниз для выбора замера. В подробностях есть таблица.")
-                .chartXAxisLabel("Время, с")
+
                 .chartXScale(domain: 0...max(0.1, elapsed))
                 .chartYScale(domain: 0...max(1, (samples.map(\.rate).max() ?? 0) / Double(mib) * 1.1))
-                .frame(height: compact ? 116 : 140)
+                .frame(height: min(250, plotHeight + (compact ? 0 : 24)))
+                if textSize.isAccessibilitySize {
+                    Text("Время от 0 до " + String(format: "%.0f с", elapsed))
+                    Text("Пик " + speed(samples.map(\.rate).max() ?? 0))
+                } else {
+                    Text("Время, с · Скорость, МиБ/с").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
+                }
                 if let point = nearest {
                     Text(String(format: "%.1f с · ", point.time) + volume(point.bytes) + " · " + speed(point.rate))
                         .monospacedDigit().font(.footnote)
                 } else {
-                    Text("Проведите по графику, чтобы увидеть замер").font(.caption).foregroundStyle(.secondary)
+                    Text("Проведите по графику, чтобы увидеть замер").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
                 }
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 8) {
@@ -108,7 +123,7 @@ struct TraceChart: View {
                                 .foregroundStyle(event.ended != nil ? Color.secondary : DrivePalette.warning(scheme))
                         }.font(.footnote)
                     } else {
-                        Text("Статистика скорости").font(.footnote)
+                        Text("Замеры").font(.footnote)
                     }
                 }
             }
