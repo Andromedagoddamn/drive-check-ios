@@ -25,6 +25,7 @@ extension Report {
 
 struct CopyLog: View {
     let report: Report
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var copyID: UUID?
     var body: some View {
         Button {
@@ -35,6 +36,7 @@ struct CopyLog: View {
                 .frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: copyID != nil)
         .task(id: copyID) {
             guard copyID != nil else { return }
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
@@ -212,34 +214,52 @@ struct Dashboard: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if let r = m.report, r.phase.running {
                         Balance(report: r, stopping: m.stopping)
-                    } else if let r = m.report { result(r) }
-                    else if let url = m.selection {
+                            .transition(reduceMotion ? .identity : .opacity)
+                    } else if let r = m.report {
+                        result(r)
+                            .transition(reduceMotion ? .identity : .opacity)
+                    } else if let url = m.selection {
                         Label(url.lastPathComponent, systemImage: "externaldrive").font(.title2.bold())
                         Text("Том: \(m.volumeName)")
-                        Text("Свободно \(volume(m.free))").foregroundStyle(.secondary)
+                        Text("Свободно \(volume(m.free))").foregroundStyle(DrivePalette.detail(scheme))
                         fullPlan
-                        Button { m.rememberSelection() } label: { Text("Запомнить эту папку на устройстве").frame(minHeight: 44).contentShape(Rectangle()) }
+                        if m.selectionIsRemembered {
+                            Label("Папка сохранена на устройстве", systemImage: "bookmark.fill")
+                                .font(.footnote).foregroundStyle(DrivePalette.detail(scheme))
+                        } else {
+                            Button { m.rememberSelection() } label: { Text("Запомнить эту папку на устройстве").frame(minHeight: 44).contentShape(Rectangle()) }
+                        }
 
                     } else if let disk = m.current {
                         Label(disk.name, systemImage: "externaldrive").font(.title2.bold())
                         if disk.permissionNeeded {
                             Label("Для записи потребуется разрешение iOS", systemImage: "lock")
-                                .font(.subheadline).foregroundStyle(.secondary)
+                                .font(.subheadline).foregroundStyle(DrivePalette.detail(scheme))
                         }
                         fullPlan
-                        Text("Запись в DCIM. После переподключения выберите папку DCIM для чтения.").font(.footnote)
 
                     } else {
                         if m.searching { ProgressView("Поиск накопителей…") }
-                        Image(systemName: "sdcard").font(.largeTitle).foregroundStyle(accent)
-                        Text("Проверка накопителя").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                        Label("Подключите пустой диск", systemImage: "1.circle")
-                        Label("Выберите папку на нём", systemImage: "2.circle")
-                        Label("Нажмите «Старт»", systemImage: "3.circle")
+                        Image(systemName: "sdcard")
+                            .font(.title.weight(.semibold))
+                            .foregroundStyle(accent)
+                            .frame(width: 52, height: 52)
+                            .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Проверка накопителя").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                            Text("Запишет контрольные данные и сверит их после переподключения.")
+                                .font(.subheadline).foregroundStyle(DrivePalette.detail(scheme))
+                        }
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("Подключите пустой диск", systemImage: "cable.connector")
+                            Label("Выберите папку на накопителе", systemImage: "folder")
+                            Label("Запись, переподключение и сверка", systemImage: "checkmark.shield")
+                        }.font(.subheadline)
                         Button { picker = true } label: {
                             Label("Выбрать папку на диске", systemImage: "folder.badge.plus")
                                 .frame(maxWidth: .infinity, minHeight: 44)
-                        }.buttonStyle(.borderedProminent).tint(accent).foregroundStyle(scheme == .dark ? Color.black : Color.white)
+                        }.buttonStyle(.borderedProminent).buttonBorderShape(.capsule).tint(accent).foregroundStyle(scheme == .dark ? Color.black : Color.white)
                         DisclosureGroup("Если диск не появился") {
                             VStack(alignment: .leading, spacing: 12) {
                                 if !m.searching {
@@ -256,10 +276,10 @@ struct Dashboard: View {
                                     } label: {
                                         Label("Создать папку на флешке", systemImage: "externaldrive.badge.plus").frame(minHeight: 44)
                                     }.buttonStyle(.bordered)
-                                    Text("В окне сохранения выберите флешку в боковом меню и нажмите «Сохранить». После подключения нажмите «Старт».").font(.subheadline)
+                                    Text("Выберите накопитель в окне сохранения. После подключения он появится в списке.").font(.subheadline)
                                 }
-                                Text("В «Файлах» откройте «Обзор» → накопитель. Если «Открыть» неактивно, создайте на диске папку DriveCheck, войдите в неё и нажмите «Открыть».").font(.subheadline)
-                                Text("Если накопителя нет и в «Файлах», проверьте подключение и питание USB-хаба.").font(.footnote).foregroundStyle(.secondary)
+                                Text("В «Файлах» откройте «Обзор» → накопитель. Если «Открыть» неактивно, создайте на диске папку DriveCheck, войдите в неё и выберите её.").font(.subheadline)
+                                Text("Если накопителя нет и в «Файлах», проверьте кабель и питание USB-хаба.").font(.footnote).foregroundStyle(DrivePalette.detail(scheme))
                                 if m.discoveryAvailable || m.remembered {
                                     Button { Task { await m.retryDiscovery() } } label: { Text("Повторить поиск").frame(minHeight: 44).contentShape(Rectangle()) }.disabled(m.searching)
                                 }
@@ -267,8 +287,7 @@ struct Dashboard: View {
                         }
                     }
                     if m.report == nil, m.current != nil {
-                        Button { picker = true } label: { Label("Другая папка", systemImage: "folder.badge.plus") }
-                            .frame(minHeight: 44)
+                        Button { picker = true } label: { Label("Другая папка", systemImage: "folder.badge.plus").frame(minHeight: 44) }
                     }
                     if UIDevice.current.userInterfaceIdiom == .pad && m.acceptsFolder {
                         FolderDrop(model: m)
@@ -279,9 +298,9 @@ struct Dashboard: View {
                                 Task { await m.retryDiscovery(requestAccess: true) }
                             } label: { Text("Разрешить доступ к накопителям").frame(minHeight: 44) }.buttonStyle(.bordered)
                         } else if m.discoveryAvailable && m.authorization == .denied {
-                            Button("Открыть настройки доступа") {
+                            Button {
                                 if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
-                            }
+                            } label: { Text("Открыть настройки доступа").frame(minHeight: 44) }
                         } else if m.authorization == .restricted {
                             Text("Система ограничила доступ. Выберите папку через «Файлы».")
                         }
@@ -291,10 +310,10 @@ struct Dashboard: View {
                                 UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: m.connectionLog]],
                                     options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
                             } label: { Text("Скопировать диагностику").frame(minHeight: 44).contentShape(Rectangle()) }
-                        }
+                        }.font(.footnote).foregroundStyle(DrivePalette.detail(scheme))
                     }
                     if m.remembered && m.report == nil {
-                        Button { m.forgetSelection() } label: { Text("Забыть сохранённую папку").frame(minHeight: 44).contentShape(Rectangle()) }.foregroundStyle(.secondary)
+                        Button { m.forgetSelection() } label: { Text("Забыть сохранённую папку").frame(minHeight: 44).contentShape(Rectangle()) }.foregroundStyle(DrivePalette.detail(scheme))
                     }
                 }
                 .id("dashboard-top")
@@ -304,7 +323,8 @@ struct Dashboard: View {
                         RoundedRectangle(cornerRadius: 24).fill(LinearGradient(colors: [accent.opacity(0.10), Color(uiColor: .secondarySystemBackground)], startPoint: .topLeading, endPoint: .bottomTrailing))
                     }
                 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: m.report?.phase)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: contentKey)
+                .transaction { if reduceMotion { $0.animation = nil } }
                 .padding().frame(maxWidth: widthClass == .regular ? 920 : 620).frame(maxWidth: .infinity)
             }
             .onChange(of: contentKey) { _, _ in
@@ -337,13 +357,13 @@ struct Dashboard: View {
                     let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
                     actions {
                         Text(m.stopping ? "Не отключайте диск. Ждём завершения операции." : "Оставьте приложение открытым. В фоне проверка может остановиться.")
-                            .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .font(.footnote).foregroundStyle(DrivePalette.detail(scheme)).fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button(role: .destructive) { confirmStop = true } label: {
                             Label(m.stopping ? "Остановка…" : "Остановить", systemImage: "stop.fill")
                                 .font(.subheadline.bold()).frame(minHeight: 44)
                         }
-                        .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(.red).disabled(m.stopping)
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).tint(DrivePalette.danger(scheme)).disabled(m.stopping)
                     }
                 } else {
                     if m.canClean {
@@ -359,6 +379,7 @@ struct Dashboard: View {
             }
         }.buttonStyle(DriveButton()).frame(maxWidth: 620).padding()
             .frame(maxWidth: .infinity).background(.bar)
+            .transaction { if reduceMotion { $0.animation = nil } }
         }
     }
 
@@ -369,9 +390,9 @@ struct Dashboard: View {
                     if let name = r.driveName { Text(name).bold() }
                     if let date = r.startDate {
                         Text(date.formatted(date: .abbreviated, time: .standard))
-                            .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                            .font(.subheadline.monospacedDigit()).foregroundStyle(DrivePalette.detail(scheme))
                     } else {
-                        Text("Дата проверки не сохранена").font(.footnote)
+                        Text("Дата проверки не сохранена").font(.footnote).foregroundStyle(DrivePalette.detail(scheme))
                     }
                     Text(r.verdict).font(.headline)
                     Text(r.durationLabel).font(.subheadline)
@@ -382,10 +403,10 @@ struct Dashboard: View {
                     if r.cleaned == true {
                         Label(r.cleanupLabel, systemImage: "checkmark.circle").font(.footnote)
                     }
-                    if r.canRecover || r.phase == .waiting || r.mayHaveFiles {
-                        Button("Открыть результат") { m.reopen(r); history = false }.buttonStyle(.borderless)
-                            .disabled(m.cleaning || m.selecting || m.report?.phase.running == true || m.report?.phase == .waiting)
-                    }
+                    Button("Открыть результат") { m.reopen(r); history = false }
+                        .buttonStyle(.borderless)
+                        .frame(minHeight: 44).contentShape(Rectangle())
+                        .disabled(m.cleaning || m.selecting || m.report?.phase.running == true || m.report?.phase == .waiting)
                     DisclosureGroup("Технический журнал") {
                         Text(r.log).font(.footnote.monospaced()).textSelection(.enabled)
                     }
@@ -436,6 +457,9 @@ struct Dashboard: View {
                 Text("План проверки").font(.headline).accessibilityAddTraits(.isHeader)
                 LabeledContent("Запишем и сверим", value: volume(m.target))
                 LabeledContent("Останется свободно", value: volume(m.free - m.target))
+                if m.selection == nil && m.current != nil {
+                    LabeledContent("Папка записи", value: "DCIM")
+                }
                 ProgressView(value: Double(m.target), total: Double(m.free))
                     .accessibilityLabel("Доля свободного места для проверки")
             }.padding(14).background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
@@ -453,17 +477,36 @@ struct Dashboard: View {
         }
     }
 
+    private func verdictSymbol(_ r: Report) -> (String, Color) {
+        switch r.phase {
+        case .passed:
+            return r.cacheUnavailable == true
+                ? ("info.circle.fill", DrivePalette.warning(scheme))
+                : ("checkmark.circle.fill", DrivePalette.success(scheme))
+        case .damaged: return ("xmark.octagon.fill", DrivePalette.danger(scheme))
+        case .waiting: return ("cable.connector", accent)
+        case .cancelled: return ("stop.circle.fill", DrivePalette.detail(scheme))
+        default: return ("exclamationmark.triangle.fill", DrivePalette.warning(scheme))
+        }
+    }
+
     @ViewBuilder func result(_ r: Report) -> some View {
         if let name = r.driveName {
             VStack(alignment: .leading, spacing: 5) {
                 Label(name, systemImage: "externaldrive").font(.headline)
-                if let size = r.volumeSize, size > 0 { Text("Ёмкость " + volume(size)).font(.subheadline).foregroundStyle(.secondary) }
+                if let size = r.volumeSize, size > 0 { Text("Ёмкость " + volume(size)).font(.subheadline).foregroundStyle(DrivePalette.detail(scheme)) }
             }
         }
         if let date = r.startDate {
-            Text(date.formatted(date: .abbreviated, time: .standard)).font(.subheadline).foregroundStyle(.secondary)
+            Text(date.formatted(date: .abbreviated, time: .standard)).font(.subheadline).foregroundStyle(DrivePalette.detail(scheme))
         }
-        Text(r.verdict).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+        let status = verdictSymbol(r)
+        Label {
+            Text(r.verdict).font(.title2.bold())
+        } icon: {
+            Image(systemName: status.0).foregroundStyle(status.1).font(.title2)
+        }
+        .accessibilityAddTraits(.isHeader)
         if (r.cleanupStarted == true || r.cleanupIssue != nil) && r.cleaned != true && !m.cleaning {
             Label(r.cleanupIssue ?? "Очистка прервалась. Проверьте оставшиеся файлы.", systemImage: "folder.badge.questionmark")
                 .font(.subheadline)
@@ -476,13 +519,13 @@ struct Dashboard: View {
                 Label("Проверено " + volume(r.verified), systemImage: r.cacheUnavailable == true ? "info.circle" : "checkmark.circle.fill")
                     .font(.headline).foregroundStyle(r.cacheUnavailable == true ? DrivePalette.warning(scheme) : DrivePalette.success(scheme))
                 Text(r.verificationLabel).font(.subheadline)
-                if r.full { Text("Вывод относится только к проверенной области.").font(.footnote) }
+                if r.full { Text("Вывод относится только к проверенной области.").font(.footnote).foregroundStyle(DrivePalette.detail(scheme)) }
             }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
                 .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
         }
         if r.phase != .waiting {
             if r.written > 0 && r.cleaned != true && r.phase != .passed {
-                Label("На диске могли остаться файлы. Сохраните их для повторной сверки.", systemImage: "folder")
+                Label(r.canRecover ? "На диске остались тестовые файлы для продолжения или сверки." : "На диске остались тестовые файлы.", systemImage: "folder")
                     .font(.subheadline)
             }
             if !r.canRecover && !m.canRestoreCleanup || r.mediaFiles != nil { fileStatus(r) }
@@ -494,7 +537,7 @@ struct Dashboard: View {
         }
         if r.canRecover || m.canRestoreCleanup {
             Text(r.selectionGuidance)
-                .font(.footnote).textSelection(.enabled)
+                .font(.footnote).foregroundStyle(DrivePalette.detail(scheme)).textSelection(.enabled)
             Button {
                 if r.canRecover && r.written < r.target { resumeAlert = true }
                 else { recovery = true; picker = true }
@@ -504,13 +547,15 @@ struct Dashboard: View {
             }.buttonStyle(.bordered).disabled(m.selecting || m.cleaning)
         }
         if r.phase == .damaged {
-            if let count = r.mismatches, count > 0 { Text("Несовпавших байт: \(count)").bold() }
+            if let count = r.mismatches, count > 0 {
+                Text("Несовпавших байт: \(count)").bold().foregroundStyle(DrivePalette.danger(scheme))
+            }
             Text("Данные не совпали. Не храните здесь единственную копию важных файлов.")
         } else if r.phase == .waiting {
             Text("Запись завершена. Для сверки переподключите диск.").font(.headline)
             reconnectSteps(r)
         }
-        Text(r.durationLabel).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+        Text(r.durationLabel).font(.subheadline.monospacedDigit()).foregroundStyle(DrivePalette.detail(scheme))
         if let comparison = r.comparison(with: m.history) {
             Text(comparison).font(.subheadline).foregroundStyle(accent)
         }
@@ -523,9 +568,6 @@ struct Dashboard: View {
             DisclosureGroup("Скорость, график и карта") { measurements(r).padding(.top, 12) }
         }
         if let extra = r.excessBytes, extra > 0 { Text("Лишних байт в файлах: \(extra)").foregroundStyle(DrivePalette.warning(scheme)) }
-        if r.phase == .interrupted || r.phase == .cancelled {
-            Text("Перед новой проверкой проверьте оставшиеся файлы на диске.").font(.footnote)
-        }
         if r.cacheUnavailable == true && r.phase != .passed {
             Text("Не удалось отключить кэш. Скорость может быть завышена.").foregroundStyle(DrivePalette.warning(scheme))
         }
@@ -597,14 +639,20 @@ enum DrivePalette {
     static func warning(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? .orange : Color(red: 0.55, green: 0.21, blue: 0)
     }
+    static func danger(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 1.0, green: 0.45, blue: 0.45) : Color(red: 0.68, green: 0.08, blue: 0.08)
+    }
 }
 
 struct DriveButton: ButtonStyle {
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.headline).frame(maxWidth: .infinity).padding()
             .foregroundStyle(scheme == .dark ? Color.black : Color.white)
-            .background(configuration.role == .destructive ? (scheme == .dark ? Color.red : Color(red: 0.68, green: 0.08, blue: 0.08)) : DrivePalette.accent(scheme), in: Capsule())
-            .opacity(configuration.isPressed ? 0.6 : 1)
+            .background(configuration.role == .destructive ? DrivePalette.danger(scheme) : DrivePalette.accent(scheme), in: Capsule())
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .opacity(configuration.isPressed ? 0.72 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

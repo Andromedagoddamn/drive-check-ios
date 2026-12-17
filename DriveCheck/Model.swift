@@ -25,6 +25,8 @@ final class Model: ObservableObject {
     @Published var discoveryAvailable = false
     @Published var authorization = AVAuthorizationStatus.notDetermined
     @Published var remembered = UserDefaults.standard.data(forKey: "driveFolder") != nil
+    @Published private(set) var rememberedPath: String?
+    var selectionIsRemembered: Bool { remembered && selection != nil && selection?.path == rememberedPath }
     private var session: AVExternalStorageDeviceDiscoverySession?
     private var observation: NSKeyValueObservation?
     var current: DriveChoice? { drives.first { $0.id == currentID } }
@@ -60,7 +62,7 @@ final class Model: ObservableObject {
         backgroundID = UIApplication.shared.beginBackgroundTask(withName: "DriveCheck") { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.backgroundID != .invalid else { return }
-                if self.grace != nil { self.backgrounded() }
+                self.backgrounded()
                 self.endGrace()
             }
         }
@@ -128,8 +130,11 @@ final class Model: ObservableObject {
                 var stale = false
                 return try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale)
             }.value
-            if remembered, let restored, !folders.contains(where: { $0.path == restored.path }) {
-                folders.append(restored)
+            if remembered, let restored {
+                rememberedPath = restored.path
+                if !folders.contains(where: { $0.path == restored.path }) {
+                    folders.append(restored)
+                }
             }
         }
         for _ in 0..<8 {
@@ -148,12 +153,14 @@ final class Model: ObservableObject {
             let data = try url.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
             UserDefaults.standard.set(data, forKey: "driveFolder")
             remembered = true
+            rememberedPath = url.path
         } catch { issue = "Система не разрешила сохранить доступ к папке." }
     }
 
     func forgetSelection() {
         UserDefaults.standard.removeObject(forKey: "driveFolder")
         remembered = false
+        rememberedPath = nil
     }
 
     func refresh() async {
