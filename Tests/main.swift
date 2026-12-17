@@ -322,7 +322,9 @@ do {
     try removeTestData(retryPassed, root: root, stopped: { !fm.fileExists(atPath: retryFirst.path) })
     preconditionFailure("Interrupted cleanup was marked complete")
 } catch let e as DiskError { precondition(e.code == ECANCELED) }
-try removeTestData(retryPassed, root: root, stopped: { false })
+var retryBytes = 0
+try removeTestData(retryPassed, root: root, stopped: { false }, progress: { retryBytes = $0 })
+precondition(retryBytes == retryPassed.target - truncated.chunk)
 precondition(!fm.fileExists(atPath: retryDir.path))
 do {
     try removeTestData(verifiedMedia, root: dcim, stopped: { false })
@@ -390,4 +392,70 @@ do {
     precondition(series.adjacentTime(to: 7, forward: true) == 7)
     precondition(series.adjacentTime(to: 1, forward: false) == 1)
     print("Accessible chart traversal and bounds OK")
+}
+
+do {
+    var original = input()
+    original.volumeID = "short-write"
+    var saved = truncated.run(original, root: root)
+    let folder = root.appendingPathComponent(saved.folder)
+    let offset = mib + 17
+    let partial = try FileHandle(forWritingTo: folder.appendingPathComponent("block-0.bin"))
+    try partial.truncate(atOffset: UInt64(offset))
+    try partial.close()
+    for name in try fm.contentsOfDirectory(atPath: folder.path) where name != "block-0.bin" {
+        try fm.removeItem(at: folder.appendingPathComponent(name))
+    }
+    saved.written = offset
+    saved.mark(.cancelled)
+    precondition(saved.canRecover)
+    let resumed = truncated.run(saved, root: root, resume: true)
+    precondition(resumed.phase == .waiting && resumed.written == original.target)
+    var checked = truncated.run(resumed, root: root, verify: true)
+    precondition(checked.phase == .passed && checked.canReread && checked.mayHaveFiles)
+    checked.cleanupStarted = true
+    let reloaded = try JSONDecoder().decode(Report.self, from: JSONEncoder().encode(checked))
+    precondition(!reloaded.canReread && reloaded.mayHaveFiles)
+    for name in try fm.contentsOfDirectory(atPath: folder.path) {
+        try fm.removeItem(at: folder.appendingPathComponent(name))
+    }
+    try removeTestData(reloaded, root: root, stopped: { false })
+    precondition(!fm.fileExists(atPath: folder.path))
+    print("Unaligned resume and cleanup state OK")
+}
+
+do {
+    var session = input()
+    session.volumeID = "ahead"
+    var saved = truncated.run(session, root: root)
+    let folder = root.appendingPathComponent(saved.folder)
+    let block = folder.appendingPathComponent("block-1.bin")
+    let handle = try FileHandle(forWritingTo: block)
+    try handle.truncate(atOffset: 113)
+    try handle.close()
+    try fm.removeItem(at: folder.appendingPathComponent("block-2.bin"))
+    saved.written = truncated.chunk
+    saved.mark(.interrupted)
+    let correct = try Data(contentsOf: block)
+    let unrelated = Data(repeating: 0, count: 113)
+    try unrelated.write(to: block)
+    let rejected = truncated.run(saved, root: root, resume: true)
+    let intact = try Data(contentsOf: block)
+    precondition(rejected.prefixRejected == true && intact == unrelated)
+    try correct.write(to: block)
+    let restored = truncated.run(saved, root: root, resume: true)
+    precondition(restored.phase == .waiting)
+    var verified = truncated.run(restored, root: root, verify: true)
+    precondition(verified.phase == .passed)
+    var removed = 0
+    do {
+        try removeTestData(verified, root: root, stopped: { false },
+                           onRemoval: { removed += 1 }, beforeDirectoryRemoval: { throw DiskError(EIO) })
+        preconditionFailure("Journal failure must leave the session directory")
+    } catch let error as DiskError { precondition(error.code == EIO) }
+    precondition(removed == 3 && fm.fileExists(atPath: folder.path))
+    verified.cleanupStarted = true
+    try removeTestData(verified, root: root, stopped: { false })
+    precondition(!fm.fileExists(atPath: folder.path))
+    print("Ahead-of-journal recovery, unrelated file refusal and cleanup checkpoint OK")
 }

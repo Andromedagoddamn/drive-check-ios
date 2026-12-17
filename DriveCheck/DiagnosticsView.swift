@@ -174,7 +174,8 @@ struct DiagnosticsView: View {
                                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected == i ? Color.primary : .clear, lineWidth: 2))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Область \(i + 1), проверено \(cell.checked) байт, отличий \(cell.wrong), отсутствует \(cell.missing)")
+                        .accessibilityLabel("Область \(i + 1), проверено \(volume(cell.checked)), отличий \(cell.wrong) байт, отсутствует \(cell.missing) байт")
+                        .accessibilityAddTraits(selected == i ? .isSelected : [])
                     }
                 }
                 Text("✓ Совпало   × Ошибка   ? Нет данных").font(.caption)

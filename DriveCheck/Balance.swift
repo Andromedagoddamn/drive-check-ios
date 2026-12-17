@@ -46,10 +46,19 @@ struct Balance: View {
                     Text("Всего \(volume(size))").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            if stalled && !stopping {
+                Label("Нет прогресса более 15 с. Ждём ответа накопителя. Не отключайте диск.", systemImage: "clock")
+                    .foregroundStyle(DrivePalette.warning(scheme)).font(.footnote)
+            }
             if let checked = report.checkingPrefix {
                 Label("Сверяем сохранённые данные", systemImage: "shield.lefthalf.filled").font(.headline)
-                ProgressView(value: Double(checked), total: Double(max(1, report.written)))
-                Text(volume(checked) + " из " + volume(report.written))
+                if checked > report.written {
+                    ProgressView("Найдены данные сверх сохранённого прогресса")
+                    Text("Сверено " + volume(checked))
+                } else {
+                    ProgressView(value: Double(checked), total: Double(max(1, report.written)))
+                    Text(volume(checked) + " из " + volume(report.written))
+                }
                 Text("После сверки продолжим запись. Оставьте приложение открытым.")
             } else {
                 headerLayout {
@@ -73,10 +82,6 @@ struct Balance: View {
                     metric(writing ? "До конца записи" : "До конца чтения",
                            stalled || stopping ? "—" : report.stageEstimate)
                     metric("Сейчас, МиБ/с", currentSpeed)
-                }
-                if stalled && !stopping {
-                    Label("Нет прогресса более 15 с. Ждём ответа накопителя. Не отключайте диск.", systemImage: "clock")
-                        .foregroundStyle(DrivePalette.warning(scheme)).font(.footnote)
                 }
                 if writing && report.full {
                     Label("После записи переподключите диск", systemImage: "cable.connector")
@@ -102,7 +107,7 @@ struct Balance: View {
             stalled = false
         }
         .onChange(of: stalled) { _, waiting in
-            guard UIAccessibility.isVoiceOverRunning, !stopping, report.checkingPrefix == nil else { return }
+            guard UIAccessibility.isVoiceOverRunning, !stopping else { return }
             UIAccessibility.post(notification: .announcement, argument: waiting
                 ? "Нет прогресса 15 секунд. Не отключайте диск."
                 : "Накопитель снова отвечает. Проверка продолжается.")

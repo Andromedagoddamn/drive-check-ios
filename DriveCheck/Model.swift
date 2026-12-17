@@ -60,12 +60,13 @@ final class Model: ObservableObject {
     }
 
     func requestReread() {
-        guard var value = report, value.phase == .passed, value.cleaned != true,
+        guard var value = report, value.canReread,
               !cleaning, !selecting, !history.isEmpty else { return }
-        cleanupURL = nil
         value.mark(.waiting, "Запрошено повторное чтение после переподключения")
-        receive(value)
+        report = value // Keep the successful journal entry until reading actually starts.
     }
+
+    var pendingReread: Bool { report?.phase == .waiting && history.first?.phase == .passed && report?.folder == history.first?.folder }
 
     func observeDisks() {
         let supported = AVExternalStorageDeviceDiscoverySession.isSupported
@@ -174,13 +175,18 @@ final class Model: ObservableObject {
             issue = "Не удалось открыть журнал. Существующие записи сохранены. Проверьте свободное место на устройстве и перезапустите DriveCheck. Код \((error as NSError).code)"
         }
     }
-    private func save() {
-        guard !journalUnavailable else { return }
+    @discardableResult private func save() -> Bool {
+        guard !journalUnavailable else { return false }
         do {
             try JSONEncoder().encode(history).write(to: file, options: .atomic)
             savedMediaCount = history.first?.mediaFiles?.count
             lastSave = Date()
-        } catch { issue = "Журнал не сохранён. Код \((error as NSError).code)" }
+            return true
+        } catch {
+            if report?.phase == .writing { stopping = true; flag.stop() }
+            issue = "Журнал не сохранён. Проверьте свободное место на устройстве. Код \((error as NSError).code)"
+            return false
+        }
     }
     private func receive(_ incoming: Report) {
         guard history.first?.folder == incoming.folder else { return }
@@ -344,10 +350,11 @@ final class Model: ObservableObject {
             next.excessBytes = 0
             next.map = nil
         }
-        receive(next)
-        let initial = next
         let token = StopFlag()
         flag = token
+        if verify { cleanupURL = nil }
+        receive(next)
+        let initial = next
         let device = resumeDevice ?? deviceID
         DispatchQueue.global(qos: .userInitiated).async {
             let result = coordinatedRun(initial, url: url, verify: verify, device: device, token: token, resume: resumeDevice != nil) { value in
@@ -361,6 +368,7 @@ final class Model: ObservableObject {
         }
     }
     func stop() {
+        if pendingReread { report = history.first; return }
         if var r = report, r.phase == .waiting {
             r.mark(.cancelled)
             receive(r)
@@ -379,6 +387,13 @@ final class Model: ObservableObject {
 
     func clean() {
         guard canClean, let url = cleanupURL, let currentReport = report else { return }
+        guard history.first?.folder == currentReport.folder else { return }
+        var pending = currentReport
+        pending.cleanupStarted = true
+        pending.cleanupIssue = nil
+        history[0] = pending
+        guard save() else { history[0] = currentReport; return }
+        report = pending
         cleanupBytes = 0
         cleaning = true
         let token = StopFlag()
@@ -392,41 +407,85 @@ final class Model: ObservableObject {
             defer { token.unregister() }
             var failure: NSError?
             var completed = false
+            var removed = false
+            var recorded = false
+            var reason: String?
             coordinator.coordinate(writingItemAt: url, options: [], error: &failure) { location in
                 do {
                     let volume = try ExternalVolume(location, writing: true, file: currentReport.directFile != nil)
-                    guard currentReport.matchesVolume(id: volume.uuid, size: volume.total) else { return }
-                    try removeTestData(currentReport, root: location, stopped: { token.stopped }) { bytes in
+                    guard currentReport.matchesVolume(id: volume.uuid, size: volume.total) else { throw DiskError(ENODEV) }
+                    try removeTestData(currentReport, root: location, stopped: { token.stopped },
+                                       onRemoval: { removed = true }, beforeDirectoryRemoval: {
+                        // Persist verified file removal while the session folder still exists for retries.
+                        recorded = DispatchQueue.main.sync {
+                            guard self.history.first?.folder == currentReport.folder else { return false }
+                            let previous = self.history[0]
+                            self.history[0].cleaned = true
+                            self.history[0].mark(.passed, "Тестовые файлы удалены")
+                            guard self.save() else { self.history[0] = previous; return false }
+                            return true
+                        }
+                        if !recorded { throw DiskError(EIO) }
+                    }) { bytes in
                         DispatchQueue.main.async { self.cleanupBytes = bytes }
                     }
                     completed = true
-                } catch { return }
+                } catch let error as DiskError {
+                    switch error.code {
+                    case ECANCELED: reason = "Очистка остановлена. Можно повторить удаление оставшихся файлов."
+                    case ENOENT: reason = "Файлы не найдены. Проверьте диск и папку. Если файлов больше нет, подтвердите это в результате."
+                    case EINVAL: reason = "Файл изменился. Для защиты данных удаление остановлено."
+                    case ENODEV, ENXIO: reason = "Подключите исходный накопитель и повторите очистку."
+                    default: reason = "Не удалось очистить диск. " + error.message
+                    }
+                } catch { reason = error.localizedDescription }
             }
-            let success = completed && failure == nil
+            let message = token.stopped && !completed ? "Очистка остановлена. Проверьте оставшиеся файлы." : reason ?? failure?.localizedDescription
+            let success = recorded || (completed && failure == nil)
+            let keepLock = removed || currentReport.cleanupStarted == true
+            let folderWarning = recorded && !completed
+            let retryHere = token.stopped && !success && failure == nil
             DispatchQueue.main.async {
                 self.backgroundStop = false
                 self.cleaning = false
                 self.stopping = false
-                self.cleanupURL = nil
+                self.cleanupURL = retryHere ? url : nil
                 UIApplication.shared.isIdleTimerDisabled = false
-                if success {
-                    var updated = currentReport
-                    updated.cleaned = true
-                    self.receive(updated)
-                } else {
-                    self.issue = "Очистка не завершена. Проверьте оставшиеся файлы в «Файлах». Изменённые файлы не удаляются."
-                }
+                var updated = currentReport
+                updated.cleanupStarted = keepLock
+                updated.cleaned = success
+                updated.cleanupIssue = success ? nil : (message ?? "Очистка не завершена. Проверьте оставшиеся файлы.")
+                updated.mark(.passed, updated.cleanupIssue ?? "Тестовые файлы удалены")
+                self.receive(updated)
+                if folderWarning { self.issue = "Файлы удалены. Не удалось убрать рабочую папку." }
+                else if let issue = updated.cleanupIssue { self.issue = issue }
             }
         }
     }
 
-    func clearHistory() {
-        guard !cleaning, !selecting, report?.phase.running != true, report?.phase != .waiting else { return }
+    func confirmManualCleanup() {
+        guard !selecting, !cleaning, var value = report, value.mayHaveFiles,
+              !value.phase.running, value.phase != .waiting, history.first?.folder == value.folder else { return }
+        let prior = history[0]
+        value.cleaned = true
+        value.manualCleanup = true
+        value.cleanupIssue = nil
+        value.mark(value.phase, value.cleanupLabel)
+        history[0] = value
+        guard save() else { history[0] = prior; return }
+        cleanupURL = nil
+        report = value
+    }
+
+    func clearHistory() -> Bool {
+        guard !cleaning, !selecting, report?.phase.running != true, report?.phase != .waiting else { return false }
+        let previous = history
+        history.removeAll()
+        guard save() else { history = previous; return false }
         connectionEvents.removeAll()
         lastConnection = ""
-        history.removeAll()
         reset()
-        save()
+        return true
     }
 
     func reopen(_ previous: Report) {

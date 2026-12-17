@@ -125,7 +125,10 @@ struct DriveBar: View {
                 VStack(spacing: 6) {
                     if let disk = model.current {
                         Text(disk.name).font(.headline).lineLimit(2).truncationMode(.middle)
-                            .accessibilityLabel("Выбран диск " + disk.name + ". " + disk.capacityLabel())
+                        if let index = model.drives.firstIndex(where: { $0.id == disk.id }) {
+                            Text("\(index + 1) из \(model.drives.count) · " + disk.capacityLabel())
+                                .font(.subheadline.monospacedDigit()).multilineTextAlignment(.center)
+                        }
                     }
                     if typeSize.isAccessibilitySize {
                         listButton
@@ -195,15 +198,18 @@ struct DriveBar: View {
                 }.frame(maxWidth: .infinity)
             } else if let disk = model.current,
                       let index = model.drives.firstIndex(where: { $0.id == disk.id }) {
-                HStack(spacing: 0) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
                     let last = index == model.drives.count - 1
                     if index > 0 {
                         neighbor(model.drives[index - 1], step: -1)
                     }
-                    card(disk, index: index).id(disk.id)
+                    card(disk, index: index).frame(minWidth: 140).id(disk.id)
                     if !last {
                         neighbor(model.drives[index + 1], step: 1)
                     }
+                    }
+                    card(disk, index: index).id(disk.id)
                 }
                 .padding(.trailing, 5)
                 .contentShape(Rectangle())

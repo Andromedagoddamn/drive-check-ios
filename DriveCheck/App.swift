@@ -61,11 +61,12 @@ struct Dashboard: View {
     }
     private var contentKey: String {
         if let r = m.report { return r.folder + r.phase.rawValue }
-        return m.currentID
+        return inlineActions ? "drive-selection" : m.currentID
     }
     @State private var confirm = false
     @State private var confirmStop = false
     @State private var leaveFiles = false
+    @State private var manualCleanup = false
     @State private var confirmClean = false
     @State private var confirmHistory = false
     @Environment(\.colorScheme) private var scheme
@@ -169,10 +170,16 @@ struct Dashboard: View {
                     if m.report?.phase.running == true || m.report?.phase == .waiting { m.stop() }
                 }
             } message: { Text("Проверка останется незавершённой. Записанные файлы останутся на диске.") }
+            .alert("Подтвердить удаление вручную?", isPresented: $manualCleanup) {
+                Button("Отмена", role: .cancel) {}
+                Button("Файлов больше нет", role: .destructive) { m.confirmManualCleanup() }
+            } message: {
+                Text("Сначала проверьте в «Файлах», что все данные этой проверки удалены. Изменится только журнал. Продолжение проверки и автоматическая очистка станут недоступны.")
+            }
             .alert("Оставить файлы на диске?", isPresented: $leaveFiles) {
                 Button("Вернуться", role: .cancel) {}
                 Button("Оставить и продолжить", role: .destructive) { m.reset() }
-            } message: { Text("Чтобы удалить данные позже, откройте результат из журнала и повторно выберите исходную папку.") }
+            } message: { Text(m.report?.phase == .passed ? "Файлы останутся на диске. Для очистки откройте результат в журнале." : "Файлы останутся на накопителе. Для автоматической очистки нужна успешная сверка. Путь сохранён в журнале.") }
             .alert("Удалить тестовые данные?", isPresented: $confirmClean) {
                 Button("Отмена", role: .cancel) {}
                 Button("Удалить", role: .destructive) { m.clean() }
@@ -196,7 +203,7 @@ struct Dashboard: View {
     private var dashboardContent: some View {
         ScrollViewReader { reader in
             ScrollView {
-                if inlineActions && (m.report?.phase.running == true || m.cleaning) { actionBar.id("active-controls") }
+                if inlineActions { actionBar.id("active-controls") }
                 VStack(alignment: .leading, spacing: 16) {
                     if let r = m.report, r.phase.running {
                         Balance(report: r, stopping: m.stopping)
@@ -206,7 +213,7 @@ struct Dashboard: View {
                         Text("Том: \(m.volumeName)")
                         Text("Свободно \(volume(m.free))").foregroundStyle(.secondary)
                         fullPlan
-                        Button("Запомнить эту папку на устройстве") { m.rememberSelection() }
+                        Button { m.rememberSelection() } label: { Text("Запомнить эту папку на устройстве").frame(minHeight: 44).contentShape(Rectangle()) }
 
                     } else if let disk = m.current {
                         Label(disk.name, systemImage: "externaldrive").font(.title2.bold())
@@ -227,7 +234,7 @@ struct Dashboard: View {
                         Button { picker = true } label: {
                             Label("Выбрать папку на диске", systemImage: "folder.badge.plus")
                                 .frame(maxWidth: .infinity, minHeight: 44)
-                        }.buttonStyle(.borderedProminent).tint(.blue)
+                        }.buttonStyle(.borderedProminent).tint(accent).foregroundStyle(scheme == .dark ? Color.black : Color.white)
                         DisclosureGroup("Если диск не появился") {
                             VStack(alignment: .leading, spacing: 12) {
                                 if !m.searching {
@@ -242,14 +249,14 @@ struct Dashboard: View {
                                             stagingFolder = folder
                                         } catch { m.issue = "Не удалось создать рабочую папку." }
                                     } label: {
-                                        Label("Создать папку на флешке", systemImage: "externaldrive.badge.plus")
+                                        Label("Создать папку на флешке", systemImage: "externaldrive.badge.plus").frame(minHeight: 44)
                                     }.buttonStyle(.bordered)
                                     Text("В окне сохранения выберите флешку в боковом меню и нажмите «Сохранить». После подключения нажмите «Старт».").font(.subheadline)
                                 }
                                 Text("В «Файлах» откройте «Обзор» → накопитель. Если «Открыть» неактивно, создайте на диске папку DriveCheck, войдите в неё и нажмите «Открыть».").font(.subheadline)
                                 Text("Если накопителя нет и в «Файлах», проверьте подключение и питание USB-хаба.").font(.footnote).foregroundStyle(.secondary)
                                 if m.discoveryAvailable || m.remembered {
-                                    Button("Повторить поиск") { Task { await m.retryDiscovery() } }.disabled(m.searching)
+                                    Button { Task { await m.retryDiscovery() } } label: { Text("Повторить поиск").frame(minHeight: 44).contentShape(Rectangle()) }.disabled(m.searching)
                                 }
                             }.padding(.top, 10)
                         }
@@ -263,9 +270,9 @@ struct Dashboard: View {
                     }
                     if m.report == nil {
                         if m.canRequestAccess {
-                            Button("Разрешить доступ к накопителям") {
+                            Button {
                                 Task { await m.retryDiscovery(requestAccess: true) }
-                            }.buttonStyle(.bordered)
+                            } label: { Text("Разрешить доступ к накопителям").frame(minHeight: 44) }.buttonStyle(.bordered)
                         } else if m.discoveryAvailable && m.authorization == .denied {
                             Button("Открыть настройки доступа") {
                                 if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
@@ -275,14 +282,14 @@ struct Dashboard: View {
                         }
                         DisclosureGroup("Диагностика подключения") {
                             Text(m.connectionLog).font(.caption.monospaced()).textSelection(.enabled)
-                            Button("Скопировать диагностику") {
+                            Button {
                                 UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: m.connectionLog]],
                                     options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(600)])
-                            }
+                            } label: { Text("Скопировать диагностику").frame(minHeight: 44).contentShape(Rectangle()) }
                         }
                     }
                     if m.remembered && m.report == nil {
-                        Button("Забыть сохранённую папку") { m.forgetSelection() }.foregroundStyle(.secondary)
+                        Button { m.forgetSelection() } label: { Text("Забыть сохранённую папку").frame(minHeight: 44).contentShape(Rectangle()) }.foregroundStyle(.secondary)
                     }
                 }
                 .id("dashboard-top")
@@ -294,10 +301,9 @@ struct Dashboard: View {
                 }
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: m.report?.phase)
                 .padding().frame(maxWidth: widthClass == .regular ? 920 : 620).frame(maxWidth: .infinity)
-                if inlineActions && m.report?.phase.running != true && !m.cleaning { actionBar }
             }
             .onChange(of: contentKey) { _, _ in
-                reader.scrollTo(inlineActions && (m.report?.phase.running == true || m.cleaning) ? "active-controls" : "dashboard-top", anchor: .top)
+                reader.scrollTo(inlineActions && (m.report != nil || m.current != nil || m.cleaning) ? "active-controls" : "dashboard-top", anchor: .top)
             }
         }
     }
@@ -306,12 +312,10 @@ struct Dashboard: View {
         if m.cleaning || m.selecting || m.report != nil || m.current != nil {
         VStack {
             if m.cleaning {
-                ProgressView(value: Double(m.cleanupBytes), total: Double(max(1, m.report?.target ?? 1))) {
-                    Text("Сверка перед удалением · " + volume(m.cleanupBytes)).font(.subheadline)
-                }
+                ProgressView("Сверено перед удалением · " + volume(m.cleanupBytes))
+                    .accessibilityAddTraits(.updatesFrequently)
                 if m.stopping {
                     Label("Останавливаем очистку. Не отключайте диск.", systemImage: "hourglass")
-                        .accessibilityAddTraits(.updatesFrequently)
                 } else {
                     Button("Остановить очистку") { m.stop() }
                 }
@@ -319,7 +323,11 @@ struct Dashboard: View {
             else if let r = m.report {
                 if r.phase == .waiting {
                     Button(r.mediaFiles != nil ? "Выбрать DCIM для чтения" : (r.directFile == nil ? "Выбрать папку для чтения" : "Выбрать файл для чтения")) { picker = true }
-                    Button("Завершить без сверки", role: .destructive) { confirmStop = true }
+                    if m.pendingReread {
+                        Button("Вернуться к результату") { m.stop() }
+                    } else {
+                        Button("Завершить без сверки", role: .destructive) { confirmStop = true }
+                    }
                 } else if r.phase.running {
                     let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
                     actions {
@@ -334,11 +342,11 @@ struct Dashboard: View {
                     }
                 } else {
                     if m.canClean {
-                        Button("Удалить тестовые данные · " + volume(r.written), role: .destructive) { confirmClean = true }
+                        Button(role: .destructive) { confirmClean = true } label: { Text(r.cleanupStarted == true ? "Продолжить очистку" : "Удалить тестовые данные · " + volume(r.written)).frame(minHeight: 44) }
                             .buttonStyle(.bordered)
                     }
                     Button("Новая проверка") {
-                        if m.canClean { leaveFiles = true } else { m.reset() }
+                        if r.mayHaveFiles { leaveFiles = true } else { m.reset() }
                     }
                 }
             } else if m.current != nil {
@@ -367,9 +375,9 @@ struct Dashboard: View {
                             .font(.subheadline.monospacedDigit())
                     }
                     if r.cleaned == true {
-                        Label("Файлы удалены", systemImage: "checkmark.circle").font(.footnote)
+                        Label(r.cleanupLabel, systemImage: "checkmark.circle").font(.footnote)
                     }
-                    if r.canRecover || r.phase == .waiting || (r.phase == .passed && r.cleaned != true) {
+                    if r.canRecover || r.phase == .waiting || r.mayHaveFiles {
                         Button("Открыть результат") { m.reopen(r); history = false }.buttonStyle(.borderless)
                             .disabled(m.cleaning || m.selecting || m.report?.phase.running == true || m.report?.phase == .waiting)
                     }
@@ -401,7 +409,7 @@ struct Dashboard: View {
             }
             .alert("Удалить историю проверок?", isPresented: $confirmHistory) {
                 Button("Отмена", role: .cancel) {}
-                Button("Удалить", role: .destructive) { m.clearHistory(); history = false }
+                Button("Удалить", role: .destructive) { if m.clearHistory() { history = false } }
             } message: { Text("Файлы на диске останутся. Без журнала автоматическая сверка и очистка станут недоступны.") }
         }
     }
@@ -451,6 +459,10 @@ struct Dashboard: View {
             Text(date.formatted(date: .abbreviated, time: .standard)).font(.subheadline).foregroundStyle(.secondary)
         }
         Text(r.verdict).font(.title2.bold()).accessibilityAddTraits(.isHeader)
+        if (r.cleanupStarted == true || r.cleanupIssue != nil) && r.cleaned != true && !m.cleaning {
+            Label(r.cleanupIssue ?? "Очистка прервалась. Проверьте оставшиеся файлы.", systemImage: "folder.badge.questionmark")
+                .font(.subheadline)
+        }
         if let advice = r.recoveryAdvice {
             Label(advice, systemImage: "exclamationmark.triangle").font(.subheadline)
         }
@@ -469,6 +481,11 @@ struct Dashboard: View {
                     .font(.subheadline)
             }
             if !r.canRecover && !m.canRestoreCleanup || r.mediaFiles != nil { fileStatus(r) }
+            if r.mayHaveFiles && !m.cleaning && !m.selecting {
+                Button { manualCleanup = true } label: {
+                    Text("Я удалил файлы вручную").frame(minHeight: 44).contentShape(Rectangle())
+                }.font(.subheadline)
+            }
         }
         if r.canRecover || m.canRestoreCleanup {
             Text(r.selectionGuidance)
@@ -512,9 +529,8 @@ struct Dashboard: View {
             if r.phase == .failed || r.phase == .space || r.phase == .disconnected {
                 DisclosureGroup("Техническая причина") { Text(r.events.last ?? "").font(.footnote).textSelection(.enabled) }
             }
-            if r.phase == .passed && r.cleaned != true && !m.cleaning &&
-                r.hasVolumeIdentity {
-                Button("Перепроверить после переподключения") { m.requestReread() }
+            if r.canReread && !m.cleaning {
+                Button { m.requestReread() } label: { Text("Перепроверить после переподключения").frame(minHeight: 44).contentShape(Rectangle()) }
             }
             CopyLog(report: r)
         }
@@ -529,7 +545,7 @@ struct Dashboard: View {
 
     @ViewBuilder private func fileStatus(_ r: Report) -> some View {
             if r.cleaned == true {
-                Label("Тестовые файлы удалены", systemImage: "checkmark.circle")
+                Label(r.cleanupLabel, systemImage: "checkmark.circle")
             } else if let files = r.mediaFiles, !files.isEmpty {
                 DisclosureGroup("Список записи в DCIM · \(files.count)") {
                     ScrollView {

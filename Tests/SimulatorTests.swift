@@ -133,7 +133,29 @@ extension SimulatorTests {
 import SwiftUI
 
 extension SimulatorTests {
+    @MainActor func testCancelPendingRereadPreservesSuccess() {
+        let model = Model()
+        var passed = Report(device: "sim", full: true, target: mib)
+        passed.volumeID = "test"
+        passed.verified = mib
+        passed.written = mib
+        passed.mark(.passed)
+        model.history = [passed]
+        model.report = passed
+        model.requestReread()
+        XCTAssertTrue(model.pendingReread)
+        XCTAssertEqual(model.history.first?.phase, .passed)
+        model.stop()
+        XCTAssertEqual(model.report?.phase, .passed)
+        XCTAssertEqual(model.report?.events, passed.events)
+    }
+
     @MainActor func testBalanceLayoutEvidence() throws {
+        #if !DRIVECHECK_SNAPSHOTS
+        guard ProcessInfo.processInfo.environment["DRIVECHECK_SNAPSHOTS"] == "1" else {
+            throw XCTSkip("Layout evidence is opt-in")
+        }
+        #endif
         for width: CGFloat in [320, 744] {
             for scheme in [ColorScheme.light, .dark] {
                 for size in [DynamicTypeSize.large, .accessibility5] {
@@ -144,6 +166,11 @@ extension SimulatorTests {
                         r.phase = phase
                         r.written = phase == .writing ? 707 * mib : r.target
                         r.writeTime = Double(r.written) / Double(mib) / 5
+                        var trace = WriteTrace()
+                        for sample in 1...40 {
+                            trace.record(bytes: r.written * sample / 40, time: r.writeTime * Double(sample) / 40)
+                        }
+                        r.trace = trace
                         if phase == .reading {
                             r.read = 256 * mib
                             r.verified = r.read

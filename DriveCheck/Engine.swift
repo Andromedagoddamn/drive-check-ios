@@ -28,6 +28,14 @@ struct Report: Codable {
     var driveName: String?
     var startedAt: Date?
     var cleaned: Bool?
+    var manualCleanup: Bool?
+    var cleanupLabel: String {
+        manualCleanup == true ? "Удаление подтверждено пользователем" : "Тестовые файлы удалены"
+    }
+    var cleanupStarted: Bool?
+    var cleanupIssue: String?
+    var canReread: Bool { phase == .passed && cleaned != true && cleanupStarted != true && hasVolumeIdentity }
+    var mayHaveFiles: Bool { cleaned != true && (written > 0 || directFile != nil || mediaFiles?.isEmpty == false) }
     var checkingPrefix: Int?
     var prefixRejected: Bool?
     var canRecover: Bool {
@@ -228,7 +236,14 @@ struct Engine {
                             leaf = name
                             known = base < checkpoint
                         }
-                        if known {
+                        // A crash can leave a session block ahead of the persisted byte count.
+                        var candidate = stat()
+                        let ahead = !known && fstatat(anchor, leaf, &candidate, AT_SYMLINK_NOFOLLOW) == 0
+                        if ahead {
+                            guard candidate.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
+                                  candidate.st_nlink == 1, candidate.st_size >= 16 else { throw DiskError(EEXIST) }
+                        }
+                        if known || ahead {
                             // Only append on the very descriptor whose complete prefix we verified.
                             fd = openat(anchor, leaf, O_RDWR | O_APPEND | O_NONBLOCK | O_NOFOLLOW)
                             guard fd >= 0 else { throw DiskError() }
@@ -237,22 +252,27 @@ struct Engine {
                                 var info = stat()
                                 guard fstat(fd, &info) == 0, info.st_nlink == 1,
                                       info.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG),
-                                      info.st_size > 0, info.st_size <= fileEnd - base,
-                                      Int(info.st_size) % mib == 0 else { throw DiskError(EINVAL) }
+                                      info.st_size > 0, info.st_size <= fileEnd - base else { throw DiskError(EINVAL) }
+                                if ahead {
+                                    guard info.st_dev == candidate.st_dev, info.st_ino == candidate.st_ino,
+                                          info.st_size == candidate.st_size else { throw DiskError(EINVAL) }
+                                }
                                 firstByte = base + Int(info.st_size)
+                                r.checkingPrefix = base
                                 guard firstByte >= min(fileEnd, checkpoint), firstByte == fileEnd || index + 1 >= (r.mediaFiles?.count ?? 0) else { throw DiskError(EINVAL) }
                                 for pos in stride(from: base, to: firstByte, by: mib) {
                                     if stopped() { throw DiskError(ECANCELED) }
                                     pattern(expected, seed: r.seed, offset: pos)
                                     var done = 0
-                                    while done < mib {
-                                        let n = read(fd, actual.baseAddress! + done, mib - done)
+                                    let length = min(mib, firstByte - pos)
+                                    while done < length {
+                                        let n = read(fd, actual.baseAddress! + done, length - done)
                                         if n < 0 && errno == EINTR { continue }
                                         guard n > 0 else { throw DiskError(EIO) }
                                         done += n
                                     }
-                                    guard memcmp(expected.baseAddress!, actual.baseAddress!, mib) == 0 else { throw DiskError(EINVAL) }
-                                    r.checkingPrefix = pos + mib
+                                    guard memcmp(expected.baseAddress!, actual.baseAddress!, length) == 0 else { throw DiskError(EINVAL) }
+                                    r.checkingPrefix = pos + length
                                     let now = ProcessInfo.processInfo.systemUptime
                                     if now - last > 0.25 { update(r); last = now }
                                 }
@@ -261,6 +281,9 @@ struct Engine {
                                       current.st_dev == info.st_dev, current.st_ino == info.st_ino,
                                       current.st_size == info.st_size, current.st_nlink == 1 else { throw DiskError(EINVAL) }
                                 if firstByte < fileEnd { try validateDirectory(fd, r.target - firstByte) }
+                                if ahead, let first = r.mediaFiles?.first {
+                                    r.mediaFiles?.append(try mediaParts(first).0 + "/" + leaf)
+                                }
                             } catch { close(fd); throw error }
                         } else {
                             guard base >= checkpoint else { throw DiskError(EINVAL) }
@@ -327,11 +350,11 @@ struct Engine {
                             return r
                         }
                     }
-                    for pos in stride(from: firstByte, to: fileEnd, by: mib) {
+                    for pos in stride(from: firstByte - firstByte % mib, to: fileEnd, by: mib) {
                         if stopped() { throw DiskError(ECANCELED) }
                         try checkIO()
                         pattern(expected, seed: r.seed, offset: pos)
-                        var done = 0
+                        var done = max(0, firstByte - pos)
                         while done < mib {
                             if stopped() { throw DiskError(ECANCELED) }
                             let n = writing ? write(fd, expected.baseAddress! + done, mib - done)
@@ -429,7 +452,9 @@ struct Engine {
 
 // Cleanup requires a successful report and a freshly checked destination.
 // Recheck the complete per-session pattern before unlinking each ordinary file.
-func removeTestData(_ report: Report, root: URL, stopped: () -> Bool, progress: (Int) -> Void = { _ in }) throws {
+func removeTestData(_ report: Report, root: URL, stopped: () -> Bool,
+                    onRemoval: () -> Void = {}, beforeDirectoryRemoval: () throws -> Void = {},
+                    progress: (Int) -> Void = { _ in }) throws {
     guard report.phase == .passed, report.verified == report.target, report.target > 0,
           report.target % mib == 0, let chunk = report.map?.chunk, chunk > 0, chunk % mib == 0,
           report.folder.hasPrefix("DriveCheck-"), report.folder.count == 47,
@@ -459,6 +484,7 @@ func removeTestData(_ report: Report, root: URL, stopped: () -> Bool, progress: 
     defer { expected.deallocate(); actual.deallocate() }
     var lastProgress = ProcessInfo.processInfo.systemUptime
     var removedAny = false
+    var checkedBytes = 0
     for base in stride(from: 0, to: report.target, by: chunk) {
         var path = direct ? root.path : "block-\(base / chunk).bin"
         var anchor = direct ? AT_FDCWD : dir
@@ -490,8 +516,9 @@ func removeTestData(_ report: Report, root: URL, stopped: () -> Bool, progress: 
             }
             guard memcmp(expected.baseAddress!, actual.baseAddress!, mib) == 0 else { throw DiskError(EINVAL) }
             let now = ProcessInfo.processInfo.systemUptime
+            checkedBytes += done
             if now - lastProgress >= 0.3 {
-                progress(pos + mib)
+                progress(checkedBytes)
                 lastProgress = now
             }
         }
@@ -502,9 +529,15 @@ func removeTestData(_ report: Report, root: URL, stopped: () -> Bool, progress: 
         if stopped() { throw DiskError(ECANCELED) }
         guard unlinkat(anchor, path, 0) == 0 else { throw DiskError() }
         removedAny = true
+        onRemoval()
     }
-    guard removedAny else { throw DiskError(ENOENT) }
+    progress(checkedBytes)
+    // Only reconcile a prior interrupted cleanup in its unique session directory.
+    // An empty shared DCIM directory cannot prove we found the correct files.
+    guard removedAny || (report.cleanupStarted == true && !direct && report.mediaFiles == nil && report.hasVolumeIdentity)
+        else { throw DiskError(ENOENT) }
     if !direct && report.mediaFiles == nil {
+        try beforeDirectoryRemoval()
         var opened = stat(), named = stat()
         guard fstat(dir, &opened) == 0, fstatat(parent, report.folder, &named, AT_SYMLINK_NOFOLLOW) == 0,
               opened.st_dev == named.st_dev, opened.st_ino == named.st_ino else { throw DiskError(EINVAL) }
