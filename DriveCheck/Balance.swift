@@ -139,6 +139,7 @@ struct Balance: View {
         }
         .padding(15)
         .background(LinearGradient(colors: backdrop, startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 24))
+        .overlay(RoundedRectangle(cornerRadius: 24).stroke(scheme == .dark ? .white.opacity(0.10) : .black.opacity(0.06)))
         .animation(reducedMotion ? nil : .easeInOut(duration: 0.2), value: stalled)
         .onChange(of: report.checkingPrefix ?? report.stageBytes) { _, _ in
             lastProgress = .now

@@ -84,7 +84,7 @@ struct Dashboard: View {
         NavigationStack {
             dashboardContent
             .navigationBarTitleDisplayMode(m.report?.phase.running == true ? .inline : .automatic)
-            .navigationTitle("DriveCheck · \(buildNumber)")
+            .navigationTitle("DriveCheck")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Журнал", systemImage: "clock.arrow.circlepath") { history = true }
@@ -219,9 +219,11 @@ struct Dashboard: View {
                         result(r)
                             .transition(reduceMotion ? .identity : .opacity)
                     } else if let url = m.selection {
-                        Label(url.lastPathComponent, systemImage: "externaldrive").font(.title2.bold())
-                        Text("Том: \(m.volumeName)")
-                        Text("Свободно \(volume(m.free))").foregroundStyle(DrivePalette.detail(scheme))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label(url.lastPathComponent, systemImage: "externaldrive.fill").font(.title2.bold())
+                            Text("Том «\(m.volumeName)» · свободно \(volume(m.free))")
+                                .font(.subheadline).foregroundStyle(DrivePalette.detail(scheme))
+                        }
                         fullPlan
                         if m.selectionIsRemembered {
                             Label("Папка сохранена на устройстве", systemImage: "bookmark.fill")
@@ -231,10 +233,14 @@ struct Dashboard: View {
                         }
 
                     } else if let disk = m.current {
-                        Label(disk.name, systemImage: "externaldrive").font(.title2.bold())
-                        if disk.permissionNeeded {
-                            Label("Для записи потребуется разрешение iOS", systemImage: "lock")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label(disk.name, systemImage: "externaldrive.fill").font(.title2.bold())
+                            Text(disk.capacityLabel())
                                 .font(.subheadline).foregroundStyle(DrivePalette.detail(scheme))
+                        }
+                        if disk.permissionNeeded {
+                            Label("Для записи потребуется разрешение iOS", systemImage: "lock.fill")
+                                .font(.footnote.weight(.medium)).foregroundStyle(DrivePalette.warning(scheme))
                         }
                         fullPlan
 
@@ -287,12 +293,14 @@ struct Dashboard: View {
                         }
                     }
                     if m.report == nil, m.current != nil {
+                        Divider()
                         Button { picker = true } label: { Label("Другая папка", systemImage: "folder.badge.plus").frame(minHeight: 44) }
                     }
                     if UIDevice.current.userInterfaceIdiom == .pad && m.acceptsFolder {
                         FolderDrop(model: m)
                     }
                     if m.report == nil {
+                        if m.current == nil { Divider() }
                         if m.canRequestAccess {
                             Button {
                                 Task { await m.retryDiscovery(requestAccess: true) }
@@ -320,7 +328,9 @@ struct Dashboard: View {
                 .frame(maxWidth: .infinity, alignment: .leading).padding(m.report?.phase.running == true ? 0 : 22)
                 .background {
                     if m.report?.phase.running != true {
-                        RoundedRectangle(cornerRadius: 24).fill(LinearGradient(colors: [accent.opacity(0.10), Color(uiColor: .secondarySystemBackground)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                        RoundedRectangle(cornerRadius: 24)
+                            .fill(LinearGradient(colors: [accent.opacity(0.10), Color(uiColor: .secondarySystemBackground)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .overlay(RoundedRectangle(cornerRadius: 24).stroke(scheme == .dark ? .white.opacity(0.10) : .black.opacity(0.06)))
                     }
                 }
                 .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: contentKey)
@@ -375,7 +385,7 @@ struct Dashboard: View {
                     }
                 }
             } else if m.current != nil {
-                DriveBar(model: m, confirm: $confirm)
+                DriveBar(model: m, confirm: $confirm, onPickFolder: { picker = true })
             }
         }.buttonStyle(DriveButton()).frame(maxWidth: 620).padding()
             .frame(maxWidth: .infinity).background(.bar)
@@ -447,6 +457,10 @@ struct Dashboard: View {
                 Text("Во время проверки держите DriveCheck открытым. Скорость включает обработку данных. Результат относится только к записанной области.")
                 Text("Просадка отмечается, если четыре из пяти замеров ниже 60% устойчивой скорости. Причиной могут быть кэш, нагрев или подключение. Карта показывает смещения в тестовых файлах, а не физические секторы.")
                 Text("После успешной проверки можно удалить тестовые данные. Для старой проверки откройте журнал и выберите исходную папку. Если iOS запретит удаление, удалите только файлы DriveCheck через «Файлы».")
+                Section {
+                    LabeledContent("Сборка", value: buildNumber)
+                        .font(.footnote).foregroundStyle(DrivePalette.detail(scheme))
+                }
             }.navigationTitle("Как проверить диск").toolbar { Button("Готово") { help = false } }
         }.presentationDetents([.medium, .large])
     }
@@ -460,12 +474,18 @@ struct Dashboard: View {
                 if m.selection == nil && m.current != nil {
                     LabeledContent("Папка записи", value: "DCIM")
                 }
+                LabeledContent("Этапы", value: "Запись → сверка")
                 ProgressView(value: Double(m.target), total: Double(m.free))
+                    .tint(accent)
                     .accessibilityLabel("Доля свободного места для проверки")
             }.padding(14).background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
-            Label("Используйте пустой диск без важных данных.", systemImage: "exclamationmark.triangle")
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(scheme == .dark ? .white.opacity(0.10) : .black.opacity(0.06)))
+            Label("Используйте пустой диск без важных данных.", systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline.bold()).foregroundStyle(DrivePalette.warning(scheme))
-            Text("Проверка может занять несколько часов. Подключите питание и оставьте приложение открытым. Между этапами потребуется переподключить диск.").font(.subheadline)
+                .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                .background(DrivePalette.warning(scheme).opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+            Label("Проверка может занять несколько часов. Подключите питание и оставьте приложение открытым.", systemImage: "bolt.fill")
+                .font(.subheadline).foregroundStyle(DrivePalette.detail(scheme))
         } else {
             if m.current?.permissionNeeded == true {
                 Label("Для расчёта места разрешите доступ или выберите папку вручную.", systemImage: "lock")
@@ -522,6 +542,7 @@ struct Dashboard: View {
                 if r.full { Text("Вывод относится только к проверенной области.").font(.footnote).foregroundStyle(DrivePalette.detail(scheme)) }
             }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
                 .background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(scheme == .dark ? .white.opacity(0.10) : .black.opacity(0.06)))
         }
         if r.phase != .waiting {
             if r.written > 0 && r.cleaned != true && r.phase != .passed {
