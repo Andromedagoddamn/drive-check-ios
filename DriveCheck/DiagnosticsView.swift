@@ -34,7 +34,11 @@ struct TraceChart: View {
                         .monospacedDigit().foregroundStyle(tint)
                 }.font(.subheadline)
             } else if compact {
-                LabeledContent(reading ? "Чтение" : "Запись", value: "В среднем " + speed(average)).font(.subheadline)
+                HStack {
+                    Text(reading ? "Чтение" : "Запись")
+                    Spacer()
+                    Text("В среднем " + speed(average)).foregroundStyle(DrivePalette.detail(scheme))
+                }.font(.subheadline)
             } else {
                 HStack {
                     Text(running ? "Сейчас" : "Средняя").font(.subheadline)
@@ -69,8 +73,18 @@ struct TraceChart: View {
                     }
                 }
                 .chartXSelection(value: $cursor)
-                .chartYAxis(textSize.isAccessibilitySize ? .hidden : .automatic)
-                .chartXAxis(textSize.isAccessibilitySize ? .hidden : .automatic)
+                .chartYAxis {
+                    AxisMarks(values: .automatic(desiredCount: textSize.isAccessibilitySize ? 3 : 5)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel().foregroundStyle(DrivePalette.detail(scheme))
+                    }
+                }
+                .chartXAxis {
+                    AxisMarks(values: .automatic(desiredCount: textSize.isAccessibilitySize ? 2 : 4)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel().foregroundStyle(DrivePalette.detail(scheme))
+                    }
+                }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(reading ? "График скорости чтения" : "График скорости записи")
                 .accessibilityValue(spokenValue)
@@ -120,12 +134,12 @@ struct TraceChart: View {
                         VStack(alignment: .leading) {
                             Text("Просадок: \(trace.episodeCount ?? 1)").bold()
                             Text(event.ended != nil ? "Скорость восстановилась" : running ? "Скорость снижена" : "Восстановление не зафиксировано")
-                                .foregroundStyle(event.ended != nil ? Color.secondary : DrivePalette.warning(scheme))
+                                .foregroundStyle(event.ended != nil ? DrivePalette.detail(scheme) : DrivePalette.warning(scheme))
                         }.font(.footnote)
                     } else {
-                        Text("Замеры").font(.footnote)
+                        Text("Замеры").font(.footnote.bold()).foregroundStyle(tint)
                     }
-                }
+                }.tint(tint)
             }
         }
     }

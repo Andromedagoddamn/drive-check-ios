@@ -12,6 +12,7 @@ enum Phase: String, Codable {
     case disconnected = "Связь с диском потеряна", space = "Не хватает места"
     case cancelled = "Тест остановлен", failed = "Ошибка доступа или ввода-вывода"
     case interrupted = "Приложение было закрыто"
+    var displayName: String { self == .interrupted ? "Проверка прервана" : rawValue }
     var running: Bool { self == .writing || self == .reading }
 }
 
@@ -67,7 +68,7 @@ struct Report: Codable {
     var readRate: Double { Double(read) / max(readTime, 0.001) }
     mutating func mark(_ next: Phase, _ reason: String = "") {
         phase = next
-        events.append("\(ISO8601DateFormatter().string(from: Date())) \(next.rawValue) \(reason)")
+        events.append("\(ISO8601DateFormatter().string(from: Date())) \(next.displayName) \(reason)")
     }
     var log: String {
         """
