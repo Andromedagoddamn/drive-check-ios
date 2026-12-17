@@ -51,6 +51,7 @@ struct DriveChoice: Identifiable {
 struct DriveBar: View {
     @ObservedObject var model: Model
     @Binding var confirm: Bool
+    var onPickFolder: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -148,19 +149,31 @@ struct DriveBar: View {
         }
         .sheet(isPresented: $showList) {
             NavigationStack {
-                List(model.drives) { item in
-                    Button {
-                        model.currentID = item.id
-                        showList = false
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label(item.name, systemImage: item.id == model.currentID ? "checkmark.circle.fill" : "externaldrive")
-                                .font(.headline).fixedSize(horizontal: false, vertical: true)
-                            Text(item.capacityLabel()).foregroundStyle(DrivePalette.detail(scheme))
-                            if let folder = item.url { Text(folder.lastPathComponent).font(.footnote) }
-                        }.frame(minHeight: 44)
+                List {
+                    ForEach(model.drives) { item in
+                        Button {
+                            model.currentID = item.id
+                            showList = false
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Label(item.name, systemImage: item.id == model.currentID ? "checkmark.circle.fill" : "externaldrive")
+                                    .font(.headline).fixedSize(horizontal: false, vertical: true)
+                                Text(item.capacityLabel()).font(.subheadline).foregroundStyle(DrivePalette.detail(scheme))
+                                Text(item.url.map { "Папка: \($0.lastPathComponent)" } ?? "Обнаружен автоматически")
+                                    .font(.footnote).foregroundStyle(DrivePalette.detail(scheme))
+                            }.frame(minHeight: 44)
+                        }
+                        .accessibilityAddTraits(item.id == model.currentID ? .isSelected : [])
                     }
-                    .accessibilityAddTraits(item.id == model.currentID ? .isSelected : [])
+                    if let onPickFolder {
+                        Button {
+                            showList = false
+                            onPickFolder()
+                        } label: {
+                            Label("Выбрать другую папку…", systemImage: "folder.badge.plus")
+                                .frame(minHeight: 44)
+                        }
+                    }
                 }
                 .navigationTitle("Накопители")
                 .toolbar { Button("Готово") { showList = false } }
@@ -173,11 +186,11 @@ struct DriveBar: View {
             model.prepareStart()
             confirm = true
         } label: {
-            Text("Старт").font(.headline).padding(.horizontal, 15).frame(minHeight: 44)
+            Text("Старт").font(.headline).padding(.horizontal, 16).frame(minHeight: 44)
                 .foregroundStyle(scheme == .dark ? Color.black : Color.white)
                 .background(DrivePalette.accent(scheme), in: Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(CompactPressStyle())
         .accessibilityLabel("Начать проверку · " + model.volumeName)
         .accessibilityHint(model.target > 0 ? "Подтвердите запись " + volume(model.target) : "Проверьте доступ и свободное место")
         .disabled(model.target == 0).opacity(model.target == 0 ? 0.55 : 1)
@@ -228,6 +241,17 @@ struct DriveBar: View {
             startButton
         }.buttonStyle(.plain).padding(.horizontal, 6).padding(.vertical, 4)
         .background(.regularMaterial, in: Capsule())
+        .overlay(Capsule().stroke(scheme == .dark ? .white.opacity(0.12) : .black.opacity(0.08)))
+    }
+}
+
+private struct CompactPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+            .opacity(configuration.isPressed ? 0.78 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 

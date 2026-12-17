@@ -59,9 +59,21 @@ struct TraceChart: View {
                 else { Text("Нет замеров").foregroundStyle(DrivePalette.detail(scheme)) }
             } else {
                 Chart {
+                    if samples.count >= 2 && average > 0 {
+                        RuleMark(y: .value("Средняя", average / Double(mib)))
+                            .foregroundStyle(tint.opacity(0.45))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                    }
                     ForEach(samples, id: \.time) { point in
+                        if samples.count >= 2 {
+                            AreaMark(x: .value("Время, с", point.time), y: .value("МиБ/с", point.rate / Double(mib)))
+                                .foregroundStyle(LinearGradient(
+                                    colors: [tint.opacity(scheme == .dark ? 0.24 : 0.14), tint.opacity(0.01)],
+                                    startPoint: .top, endPoint: .bottom))
+                        }
                         LineMark(x: .value("Время, с", point.time), y: .value("МиБ/с", point.rate / Double(mib)))
                             .foregroundStyle(tint)
+                            .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                         if samples.count == 1 {
                             PointMark(x: .value("Время, с", point.time), y: .value("МиБ/с", point.rate / Double(mib)))
                                 .foregroundStyle(tint)
@@ -128,7 +140,9 @@ struct TraceChart: View {
                 }
                 if let point = nearest {
                     Text(String(format: "%.1f с · ", point.time) + volume(point.bytes) + " · " + speed(point.rate))
-                        .monospacedDigit().font(.footnote)
+                        .monospacedDigit().font(.footnote.weight(.medium))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
                 } else {
                     Text("Проведите по графику").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
                 }

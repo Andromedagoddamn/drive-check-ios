@@ -205,5 +205,67 @@ extension SimulatorTests {
                 }
             }
         }
+        let barModel = Model()
+        barModel.drives = [
+            DriveChoice(id: "d1", name: "Samsung T7 Shield", free: 240 * 1024 * mib, url: nil, device: nil, total: 500 * 1024 * mib),
+            DriveChoice(id: "d2", name: "SanDisk Extreme SD", free: 58 * 1024 * mib, url: nil, device: nil, total: 64 * 1024 * mib)
+        ]
+        barModel.currentID = "d1"
+        for (scheme, size, label) in [
+            (ColorScheme.light, DynamicTypeSize.large, "DriveBar-320-light-large"),
+            (ColorScheme.dark, DynamicTypeSize.large, "DriveBar-320-dark-large"),
+            (ColorScheme.light, DynamicTypeSize.accessibility5, "DriveBar-320-light-accessibility5")
+        ] {
+            let barView = DriveBar(model: barModel, confirm: .constant(false))
+                .padding(16)
+                .fixedSize(horizontal: false, vertical: true)
+                .background(Color(uiColor: .systemBackground))
+                .environment(\.colorScheme, scheme)
+                .environment(\.dynamicTypeSize, size)
+            let renderer = ImageRenderer(content: barView)
+            renderer.proposedSize = ProposedViewSize(width: 320, height: nil)
+            let image = try XCTUnwrap(renderer.uiImage)
+            XCTAssertLessThanOrEqual(image.size.width, 321)
+            let shot = XCTAttachment(image: image)
+            shot.name = label
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        var diagReport = Report(device: "sim", full: true, target: 64 * mib)
+        diagReport.phase = .damaged
+        diagReport.written = 64 * mib
+        diagReport.read = 64 * mib
+        diagReport.verified = 60 * mib
+        diagReport.mismatches = 4096
+        diagReport.writeTime = 30
+        diagReport.readTime = 20
+        var diagTrace = WriteTrace()
+        var totalBytes = 0
+        for sample in 1...30 {
+            totalBytes += (sample > 15 && sample < 23 ? 2 : 10) * mib
+            diagTrace.record(bytes: totalBytes, time: Double(sample))
+        }
+        diagReport.written = totalBytes
+        diagReport.trace = diagTrace
+        var map = BlockMap(target: 64 * mib, chunk: 64 * mib)
+        for i in 0..<64 {
+            if i == 20 { map.record(at: i * mib, length: mib, wrong: 4096, first: i * mib + 12, last: i * mib + 4107) }
+            else if i == 40 { map.missing(from: i * mib, to: (i + 1) * mib) }
+            else { map.record(at: i * mib, length: mib) }
+        }
+        diagReport.map = map
+        let diagView = VStack(alignment: .leading, spacing: 12) { DiagnosticsView(report: diagReport) }
+            .padding(16)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(Color(uiColor: .systemBackground))
+            .environment(\.colorScheme, .light)
+            .environment(\.dynamicTypeSize, .large)
+        let diagRenderer = ImageRenderer(content: diagView)
+        diagRenderer.proposedSize = ProposedViewSize(width: 320, height: nil)
+        let diagImage = try XCTUnwrap(diagRenderer.uiImage)
+        let diagShot = XCTAttachment(image: diagImage)
+        diagShot.name = "Diagnostics-damaged-320-light-large"
+        diagShot.lifetime = .keepAlways
+        add(diagShot)
     }
 }
