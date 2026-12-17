@@ -115,7 +115,7 @@ struct DriveBar: View {
         }
         .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
         .padding(.horizontal, 9).padding(.vertical, 4)
-        .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+        .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
         .accessibilityElement(children: .combine)
         .accessibilityAdjustableAction { direction in move(direction == .increment ? 1 : -1) }
     }
