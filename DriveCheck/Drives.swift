@@ -90,23 +90,30 @@ struct DriveBar: View {
 
     private func card(_ disk: DriveChoice, index: Int) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                Text(disk.name).font(.subheadline.bold()).lineLimit(1).truncationMode(.middle)
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Text(disk.name)
+                    .font(.subheadline.bold())
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 2)
                 Image(systemName: disk.permissionNeeded ? "lock.fill" : "checkmark.circle.fill")
                     .font(.caption2).foregroundStyle(disk.permissionNeeded ? DrivePalette.warning(scheme) : DrivePalette.success(scheme))
                     .accessibilityLabel(disk.permissionNeeded ? "Нужно разрешение" : "Доступ разрешён")
-                Spacer(minLength: 0)
+            }
+            HStack(spacing: 4) {
+                ViewThatFits(in: .horizontal) {
+                    Text(disk.capacityLabel()).fixedSize()
+                    Text(disk.capacityLabel(compact: true)).lineLimit(1).minimumScaleFactor(0.75)
+                }
+                .font(.caption).foregroundStyle(DrivePalette.detail(scheme))
+                .accessibilityLabel(disk.capacityLabel())
                 if model.drives.count > 1 {
+                    Spacer(minLength: 2)
                     Text("\(index + 1)/\(model.drives.count)").monospacedDigit()
                         .font(.caption2.weight(.medium)).foregroundStyle(DrivePalette.detail(scheme)).fixedSize()
                 }
             }
-            ViewThatFits(in: .horizontal) {
-                Text(disk.capacityLabel()).fixedSize()
-                Text(disk.capacityLabel(compact: true)).lineLimit(1).minimumScaleFactor(0.75)
-            }
-            .font(.caption).foregroundStyle(DrivePalette.detail(scheme))
-            .accessibilityLabel(disk.capacityLabel())
             if let total = disk.total, total > 0, disk.free >= 0 {
                 ProgressView(value: Double(max(0, total - disk.free)), total: Double(total))
                     .progressViewStyle(.linear).controlSize(.mini)
@@ -114,7 +121,7 @@ struct DriveBar: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
-        .padding(.horizontal, 9).padding(.vertical, 4)
+        .padding(.horizontal, 8).padding(.vertical, 5)
         .background(Color.primary.opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
         .accessibilityElement(children: .combine)
         .accessibilityAdjustableAction { direction in move(direction == .increment ? 1 : -1) }
@@ -186,7 +193,7 @@ struct DriveBar: View {
             model.prepareStart()
             confirm = true
         } label: {
-            Text("Старт").font(.headline).padding(.horizontal, 16).frame(minHeight: 44)
+            Text("Старт").font(.headline).padding(.horizontal, 13).frame(minHeight: 44)
                 .foregroundStyle(scheme == .dark ? Color.black : Color.white)
                 .background(DrivePalette.accent(scheme), in: Capsule())
         }
@@ -201,7 +208,7 @@ struct DriveBar: View {
             if typeSize.isAccessibilitySize {
                 Label("Все диски", systemImage: "list.bullet").frame(minHeight: 44)
             } else {
-                Image(systemName: "list.bullet").frame(width: 44, height: 44)
+                Image(systemName: "list.bullet").frame(width: 44, height: 44).contentShape(Rectangle())
             }
         }.buttonStyle(.plain).accessibilityLabel("Все диски и объёмы")
     }
@@ -229,7 +236,7 @@ struct DriveBar: View {
                     }
                     card(disk, index: index).id(disk.id)
                 }
-                .padding(.trailing, 5)
+                .padding(.trailing, 4)
                 .contentShape(Rectangle())
                 .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
                     if abs(value.translation.width) > abs(value.translation.height) {
@@ -239,7 +246,7 @@ struct DriveBar: View {
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: model.currentID)
             }
             startButton
-        }.buttonStyle(.plain).padding(.horizontal, 6).padding(.vertical, 4)
+        }.buttonStyle(.plain).padding(.horizontal, 4).padding(.vertical, 4)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().stroke(scheme == .dark ? .white.opacity(0.12) : .black.opacity(0.08)))
     }
