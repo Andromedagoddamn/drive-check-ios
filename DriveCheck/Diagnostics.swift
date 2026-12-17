@@ -122,7 +122,7 @@ struct BlockMap: Codable {
 extension Report {
     var verdict: String {
         if phase == .cancelled { return "Проверка остановлена" }
-        guard phase == .passed else { return phase.rawValue }
+        guard phase == .passed else { return phase.displayName }
         return cacheUnavailable == true ? "Совпадение с ограничениями" : "Ошибок не обнаружено"
     }
     func location(_ offset: Int) -> String {

@@ -88,6 +88,8 @@ func coordinatedRun(_ input: Report, url: URL, verify: Bool, device: dev_t?,
     } else {
         coordinator.coordinate(writingItemAt: url, options: [], error: &error, byAccessor: access)
     }
-    if let error { result.mark(token.stopped ? .cancelled : .failed, "Код доступа \(error.code)") }
+    if let error, result.phase.running || result.phase == .waiting || result.phase == .passed {
+        result.mark(token.stopped ? .cancelled : .failed, "Код доступа \(error.code)")
+    }
     return result
 }

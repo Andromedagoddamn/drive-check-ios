@@ -71,8 +71,8 @@ final class Model: ObservableObject {
         guard grace == nil else { return }
         grace = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            // Keep the remaining system allowance for outstanding I/O and the journal.
             self?.backgrounded()
-            self?.endGrace()
         }
     }
 
@@ -86,7 +86,8 @@ final class Model: ObservableObject {
     }
 
     private func backgrounded() {
-        guard report?.phase.running == true || cleaning else { return }
+        guard report?.phase.running == true || cleaning else { endGrace(); return }
+        guard !backgroundStop else { return }
         backgroundStop = true
         stop()
         save()
@@ -225,14 +226,14 @@ final class Model: ObservableObject {
         guard history.first?.folder == incoming.folder else { return }
         var value = incoming
         if backgroundStop && !value.phase.running {
-            if value.phase == .cancelled || value.phase == .failed {
+            if value.phase == .cancelled {
                 value.mark(.interrupted, "Остановлено при переходе в фон")
             }
             backgroundStop = false
         }
         if !value.phase.running { value.checkingPrefix = nil }
         let changed = report?.phase != value.phase
-        if changed { recordConnection("Этап: " + value.phase.rawValue) }
+        if changed { recordConnection("Этап: " + value.phase.displayName) }
         report = value
         history[0] = value
         if changed || value.mediaFiles?.count != savedMediaCount || !value.phase.running || Date().timeIntervalSince(lastSave) > 2 { save() }
@@ -481,7 +482,6 @@ final class Model: ObservableObject {
             DispatchQueue.main.async {
                 self.backgroundStop = false
                 self.cleaning = false
-                self.endGrace()
                 self.stopping = false
                 self.cleanupURL = retryHere ? url : nil
                 UIApplication.shared.isIdleTimerDisabled = false
