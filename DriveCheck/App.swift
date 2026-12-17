@@ -95,7 +95,12 @@ struct Dashboard: View {
                 if !inlineActions { actionBar }
             }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background { m.backgrounded() }
+                switch phase {
+                case .inactive: m.prepareForBackground()
+                case .active: m.endGrace()
+                case .background: m.enteredBackground()
+                @unknown default: break
+                }
             }
             .task(id: scenePhase) {
                 guard scenePhase == .active else { return }
@@ -331,7 +336,7 @@ struct Dashboard: View {
                 } else if r.phase.running {
                     let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
                     actions {
-                        Text(m.stopping ? "Не отключайте диск. Ждём завершения операции." : "При сворачивании проверка остановится.")
+                        Text(m.stopping ? "Не отключайте диск. Ждём завершения операции." : "Оставьте приложение открытым. В фоне проверка может остановиться.")
                             .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button(role: .destructive) { confirmStop = true } label: {
@@ -579,6 +584,10 @@ struct Dashboard: View {
     }
 }
 enum DrivePalette {
+    static func detail(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color(red: 0.79, green: 0.85, blue: 0.92) : Color(red: 0.25, green: 0.30, blue: 0.37)
+    }
+
     static func accent(_ scheme: ColorScheme) -> Color {
         scheme == .dark ? .cyan : Color(red: 0, green: 0.29, blue: 0.55)
     }

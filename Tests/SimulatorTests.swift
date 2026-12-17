@@ -90,7 +90,10 @@ extension SimulatorTests {
         for i in 0..<45 { model.recordConnection("event \(i)") }
         XCTAssertEqual(model.connectionEvents.count, 30)
         model.report = Report(device: "sim", full: false, target: mib)
-        model.backgrounded()
+        model.prepareForBackground()
+        model.endGrace()
+        XCTAssertFalse(model.stopping)
+        model.enteredBackground()
         XCTAssertTrue(model.stopping)
     }
 }
@@ -168,13 +171,19 @@ extension SimulatorTests {
                         r.writeTime = Double(r.written) / Double(mib) / 5
                         var trace = WriteTrace()
                         for sample in 1...40 {
-                            trace.record(bytes: r.written * sample / 40, time: r.writeTime * Double(sample) / 40)
+                            trace.record(bytes: r.written * (sample * 10 + (sample % 4) * 2) / 400, time: r.writeTime * Double(sample) / 40)
                         }
                         r.trace = trace
                         if phase == .reading {
                             r.read = 256 * mib
                             r.verified = r.read
                             r.readTime = 10
+                            var readTrace = WriteTrace()
+                            for sample in 1...20 {
+                                readTrace.record(bytes: r.read * (sample * 10 + (sample % 4) * 2) / 200,
+                                                 time: Double(sample) / 2)
+                            }
+                            r.readTrace = readTrace
                         }
                         let view = Balance(report: r, stopping: false)
                             .padding(16)

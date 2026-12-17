@@ -52,7 +52,40 @@ final class Model: ObservableObject {
         return (["DriveCheck · " + UIDevice.current.model + " · " + version] + connectionEvents).joined(separator: "\n")
     }
 
-    func backgrounded() {
+    private var backgroundID: UIBackgroundTaskIdentifier = .invalid
+    private var grace: Task<Void, Never>?
+
+    func prepareForBackground() {
+        guard backgroundID == .invalid, report?.phase.running == true || cleaning else { return }
+        backgroundID = UIApplication.shared.beginBackgroundTask(withName: "DriveCheck") { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.backgroundID != .invalid else { return }
+                if self.grace != nil { self.backgrounded() }
+                self.endGrace()
+            }
+        }
+    }
+
+    func enteredBackground() {
+        guard backgroundID != .invalid else { backgrounded(); return }
+        guard grace == nil else { return }
+        grace = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            self?.backgrounded()
+            self?.endGrace()
+        }
+    }
+
+    func endGrace() {
+        grace?.cancel()
+        grace = nil
+        guard backgroundID != .invalid else { return }
+        let id = backgroundID
+        backgroundID = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
+    private func backgrounded() {
         guard report?.phase.running == true || cleaning else { return }
         backgroundStop = true
         stop()
@@ -204,7 +237,7 @@ final class Model: ObservableObject {
         history[0] = value
         if changed || value.mediaFiles?.count != savedMediaCount || !value.phase.running || Date().timeIntervalSince(lastSave) > 2 { save() }
         UIApplication.shared.isIdleTimerDisabled = value.phase.running
-        if !value.phase.running { stopping = false }
+        if !value.phase.running { stopping = false; endGrace() }
     }
     func select(_ url: URL, recovery: Bool = false) {
         guard !selecting, report?.phase.running != true else { return }
@@ -448,6 +481,7 @@ final class Model: ObservableObject {
             DispatchQueue.main.async {
                 self.backgroundStop = false
                 self.cleaning = false
+                self.endGrace()
                 self.stopping = false
                 self.cleanupURL = retryHere ? url : nil
                 UIApplication.shared.isIdleTimerDisabled = false
