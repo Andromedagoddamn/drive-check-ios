@@ -67,11 +67,13 @@ struct TraceChart: View {
                     ForEach(samples, id: \.time) { point in
                         if samples.count >= 2 {
                             AreaMark(x: .value("Время, с", point.time), y: .value("МиБ/с", point.rate / Double(mib)))
+                                .interpolationMethod(.monotone)
                                 .foregroundStyle(LinearGradient(
                                     colors: [tint.opacity(scheme == .dark ? 0.24 : 0.14), tint.opacity(0.01)],
                                     startPoint: .top, endPoint: .bottom))
                         }
                         LineMark(x: .value("Время, с", point.time), y: .value("МиБ/с", point.rate / Double(mib)))
+                            .interpolationMethod(.monotone)
                             .foregroundStyle(tint)
                             .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                         if samples.count == 1 {
@@ -236,10 +238,11 @@ struct DiagnosticsView: View {
                                     .fill(color(cell, size: min(map.span, report.target - i * map.span)))
                                     .frame(minHeight: 44)
                                     .overlay {
+                                        let glyph = scheme == .dark ? Color.black : Color.white
                                         if cell.wrong > 0 || cell.missing > 0 {
-                                            Image(systemName: cell.wrong > 0 ? "xmark" : "questionmark").foregroundStyle(.black)
+                                            Image(systemName: cell.wrong > 0 ? "xmark" : "questionmark").foregroundStyle(glyph)
                                         } else if cell.checked == min(map.span, report.target - i * map.span) {
-                                            Image(systemName: "checkmark").foregroundStyle(.black)
+                                            Image(systemName: "checkmark").foregroundStyle(glyph)
                                         }
                                     }
                                     .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected == i ? Color.primary : .clear, lineWidth: 2))
@@ -288,8 +291,8 @@ struct DiagnosticsView: View {
     }
 
     private func color(_ cell: DamageCell, size: Int) -> Color {
-        if cell.wrong > 0 { return .red }
-        if cell.missing > 0 { return .orange }
-        return cell.checked == size ? .mint : .gray.opacity(0.35)
+        if cell.wrong > 0 { return DrivePalette.danger(scheme) }
+        if cell.missing > 0 { return DrivePalette.warning(scheme) }
+        return cell.checked == size ? DrivePalette.success(scheme) : Color.primary.opacity(scheme == .dark ? 0.18 : 0.14)
     }
 }
