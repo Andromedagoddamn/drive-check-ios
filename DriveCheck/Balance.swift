@@ -44,12 +44,11 @@ struct Balance: View {
         if typeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 2) {
                 Text(driveTitle)
-                    .font(.footnote.bold())
-                    .lineLimit(2)
-                    .truncationMode(.tail)
+                    .font(.caption.bold())
+                    .fixedSize(horizontal: false, vertical: true)
                 if let size = report.volumeSize, size > 0 {
                     Text("Всего \(volume(size))")
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(DrivePalette.detail(scheme))
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
@@ -119,7 +118,8 @@ struct Balance: View {
                 .fixedSize(horizontal: false, vertical: true)
                 if writing && report.full {
                     if typeSize.isAccessibilitySize {
-                        Text("После записи — сверка.").font(.footnote)
+                        Text("После записи переподключите диск для сверки.").font(.footnote)
+                            .fixedSize(horizontal: false, vertical: true)
                     } else {
                         Label("После записи переподключите диск", systemImage: "cable.connector").font(.subheadline)
                     }
