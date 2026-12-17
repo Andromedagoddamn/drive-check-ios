@@ -33,13 +33,10 @@ struct TraceChart: View {
     var body: some View {
         let samples = trace.samples
         let tint = reading ? DrivePalette.success(scheme) : DrivePalette.accent(scheme)
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: textSize.isAccessibilitySize ? 6 : 9) {
             if textSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(compact || !running ? "В среднем" : "Сейчас")
-                    Text(speed(compact || !running ? average : samples.last?.rate ?? average))
-                        .monospacedDigit().foregroundStyle(tint)
-                }.font(.subheadline)
+                Text((compact || !running ? "Средняя: " : "Сейчас: ") + speed(compact || !running ? average : samples.last?.rate ?? average))
+                    .font(.caption.monospacedDigit()).foregroundStyle(tint)
             } else if compact {
                 HStack {
                     Text(reading ? "Чтение" : "Запись")
@@ -133,10 +130,10 @@ struct TraceChart: View {
 
                 .chartXScale(domain: 0...max(0.1, elapsed))
                 .chartYScale(domain: 0...max(1, (samples.map(\.rate).max() ?? 0) / Double(mib) * 1.1))
-                .frame(height: min(250, plotHeight + (compact ? 0 : 24)))
+                .frame(height: textSize.isAccessibilitySize ? 170 : min(250, plotHeight + (compact ? 0 : 24)))
                 if textSize.isAccessibilitySize {
                     Text("Ось Y: МиБ/с · пик " + speed(samples.map(\.rate).max() ?? 0))
-                        .font(.footnote.monospacedDigit()).foregroundStyle(DrivePalette.detail(scheme))
+                        .font(.caption2.monospacedDigit()).foregroundStyle(DrivePalette.detail(scheme))
                 } else {
                     Text("Время, с · Скорость, МиБ/с").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
                 }
@@ -145,7 +142,7 @@ struct TraceChart: View {
                         .monospacedDigit().font(.footnote.weight(.medium))
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
-                } else {
+                } else if !textSize.isAccessibilitySize {
                     Text("Проведите по графику").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
                 }
                 DisclosureGroup {
@@ -187,6 +184,7 @@ struct TraceChart: View {
 struct DiagnosticsView: View {
     let report: Report
     var compact = false
+    var stopping = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -199,7 +197,7 @@ struct DiagnosticsView: View {
             if compact {
                 let isRead = report.phase == .reading
                 TraceChart(trace: isRead ? (report.readTrace ?? WriteTrace()) : write, reading: isRead,
-                           running: true, average: isRead ? report.readRate : report.writeRate,
+                           running: report.phase.running && !stopping, average: isRead ? report.readRate : report.writeRate,
                            elapsed: isRead ? report.readTime : report.writeTime, compact: true)
                     .id(report.phase)
             } else {

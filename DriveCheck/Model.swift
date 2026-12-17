@@ -72,8 +72,13 @@ final class Model: ObservableObject {
         guard backgroundID != .invalid else { backgrounded(); return }
         guard grace == nil else { return }
         grace = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(10)) } catch { return }
-            // Keep the remaining system allowance for outstanding I/O and the journal.
+            let deadline = ContinuousClock.now + .seconds(20)
+            while ContinuousClock.now < deadline {
+                let remaining = UIApplication.shared.backgroundTimeRemaining
+                if remaining.isFinite && remaining <= 10 { break }
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            }
+            // Keep at least ~10 s of system allowance for outstanding I/O and the journal.
             self?.backgrounded()
         }
     }
