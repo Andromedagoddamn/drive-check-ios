@@ -547,10 +547,13 @@ struct Dashboard: View {
             }.buttonStyle(.bordered).disabled(m.selecting || m.cleaning)
         }
         if r.phase == .damaged {
-            if let count = r.mismatches, count > 0 {
-                Text("Несовпавших байт: \(count)").bold().foregroundStyle(DrivePalette.danger(scheme))
-            }
-            Text("Данные не совпали. Не храните здесь единственную копию важных файлов.")
+            VStack(alignment: .leading, spacing: 8) {
+                if let count = r.mismatches, count > 0 {
+                    Text("Несовпавших байт: \(count)").font(.headline).foregroundStyle(DrivePalette.danger(scheme))
+                }
+                Text("Данные не совпали. Не храните здесь единственную копию важных файлов.").font(.subheadline)
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
+                .background(DrivePalette.danger(scheme).opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
         } else if r.phase == .waiting {
             Text("Запись завершена. Для сверки переподключите диск.").font(.headline)
             reconnectSteps(r)

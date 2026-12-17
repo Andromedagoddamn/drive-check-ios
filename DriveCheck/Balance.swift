@@ -45,8 +45,8 @@ struct Balance: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(driveTitle)
                     .font(.footnote.bold())
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .lineLimit(2)
+                    .truncationMode(.tail)
                 if let size = report.volumeSize, size > 0 {
                     Text("Всего \(volume(size))")
                         .font(.caption)
@@ -104,7 +104,7 @@ struct Balance: View {
                     ProgressView(value: report.stageFraction).tint(tint).accessibilityHidden(true)
                     Text("\(writing ? "Записано" : "Прочитано") \(volume(report.stageBytes)) из \(volume(report.target))")
                         .font(.subheadline)
-                    Text((typeSize.isAccessibilitySize ? "Оба этапа · " : "Оба этапа по объёму · ") + report.ioFraction.formatted(.percent.precision(.fractionLength(1))))
+                    Text((typeSize.isAccessibilitySize ? "Оба этапа: " : "Оба этапа по объёму · ") + report.ioFraction.formatted(.percent.precision(.fractionLength(1))))
                         .font(.caption).foregroundStyle(DrivePalette.detail(scheme))
                         .accessibilityLabel("Общий прогресс обоих этапов, \(report.ioFraction.formatted(.percent.precision(.fractionLength(1))))")
                 }

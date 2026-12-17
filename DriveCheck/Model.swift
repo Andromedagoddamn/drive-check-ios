@@ -1,6 +1,6 @@
 import SwiftUI
 import UIKit
-import AVFoundation
+@preconcurrency import AVFoundation
 
 final class StopFlag: @unchecked Sendable {
     private let lock = NSLock()
@@ -102,7 +102,10 @@ final class Model: ObservableObject {
         report = value // Keep the successful journal entry until reading actually starts.
     }
 
-    var pendingReread: Bool { report?.phase == .waiting && history.first?.phase == .passed && report?.folder == history.first?.folder }
+    var pendingReread: Bool {
+        guard let r = report, r.phase == .waiting else { return false }
+        return history.first(where: { $0.folder == r.folder })?.phase == .passed
+    }
 
     func observeDisks() {
         let supported = AVExternalStorageDeviceDiscoverySession.isSupported
@@ -204,12 +207,14 @@ final class Model: ObservableObject {
                 if loaded.backup != nil {
                     issue = "Не удалось прочитать старый журнал. Оригинал сохранён отдельно в приложении. Начат новый журнал. Файлы прошлых проверок на диске остались без изменений."
                 }
-                if history.first?.phase.running == true {
-                    history[0].checkingPrefix = nil
-                    history[0].mark(.interrupted)
+                if let runningIndex = history.firstIndex(where: { $0.phase.running }) {
+                    history[runningIndex].checkingPrefix = nil
+                    history[runningIndex].mark(.interrupted)
                     save()
+                    report = history[runningIndex]
+                } else {
+                    report = history.first
                 }
-                report = history.first
             }
         } catch {
             journalUnavailable = true
@@ -220,7 +225,7 @@ final class Model: ObservableObject {
         guard !journalUnavailable else { return false }
         do {
             try JSONEncoder().encode(history).write(to: file, options: .atomic)
-            savedMediaCount = history.first?.mediaFiles?.count
+            savedMediaCount = report?.mediaFiles?.count ?? history.first?.mediaFiles?.count
             lastSave = Date()
             return true
         } catch {
@@ -230,7 +235,7 @@ final class Model: ObservableObject {
         }
     }
     private func receive(_ incoming: Report) {
-        guard history.first?.folder == incoming.folder else { return }
+        guard let index = history.firstIndex(where: { $0.folder == incoming.folder }) else { return }
         var value = incoming
         if backgroundStop && !value.phase.running {
             if value.phase == .cancelled {
@@ -242,7 +247,7 @@ final class Model: ObservableObject {
         let changed = report?.phase != value.phase
         if changed { recordConnection("Этап: " + value.phase.displayName) }
         report = value
-        history[0] = value
+        history[index] = value
         if changed || value.mediaFiles?.count != savedMediaCount || !value.phase.running || Date().timeIntervalSince(lastSave) > 2 { save() }
         UIApplication.shared.isIdleTimerDisabled = value.phase.running
         if !value.phase.running { stopping = false; endGrace() }
@@ -409,7 +414,10 @@ final class Model: ObservableObject {
         }
     }
     func stop() {
-        if pendingReread { report = history.first; return }
+        if pendingReread, let folder = report?.folder, let saved = history.first(where: { $0.folder == folder }) {
+            report = saved
+            return
+        }
         if var r = report, r.phase == .waiting {
             r.mark(.cancelled)
             receive(r)
@@ -428,12 +436,12 @@ final class Model: ObservableObject {
 
     func clean() {
         guard canClean, let url = cleanupURL, let currentReport = report else { return }
-        guard history.first?.folder == currentReport.folder else { return }
+        guard let index = history.firstIndex(where: { $0.folder == currentReport.folder }) else { return }
         var pending = currentReport
         pending.cleanupStarted = true
         pending.cleanupIssue = nil
-        history[0] = pending
-        guard save() else { history[0] = currentReport; return }
+        history[index] = pending
+        guard save() else { history[index] = currentReport; return }
         report = pending
         cleanupBytes = 0
         cleaning = true
@@ -459,11 +467,11 @@ final class Model: ObservableObject {
                                        onRemoval: { removed = true }, beforeDirectoryRemoval: {
                         // Persist verified file removal while the session folder still exists for retries.
                         recorded = DispatchQueue.main.sync {
-                            guard self.history.first?.folder == currentReport.folder else { return false }
-                            let previous = self.history[0]
-                            self.history[0].cleaned = true
-                            self.history[0].mark(.passed, "Тестовые файлы удалены")
-                            guard self.save() else { self.history[0] = previous; return false }
+                            guard let idx = self.history.firstIndex(where: { $0.folder == currentReport.folder }) else { return false }
+                            let previous = self.history[idx]
+                            self.history[idx].cleaned = true
+                            self.history[idx].mark(.passed, "Тестовые файлы удалены")
+                            guard self.save() else { self.history[idx] = previous; return false }
                             return true
                         }
                         if !recorded { throw DiskError(EIO) }
@@ -506,14 +514,15 @@ final class Model: ObservableObject {
 
     func confirmManualCleanup() {
         guard !selecting, !cleaning, var value = report, value.mayHaveFiles,
-              !value.phase.running, value.phase != .waiting, history.first?.folder == value.folder else { return }
-        let prior = history[0]
+              !value.phase.running, value.phase != .waiting,
+              let index = history.firstIndex(where: { $0.folder == value.folder }) else { return }
+        let prior = history[index]
         value.cleaned = true
         value.manualCleanup = true
         value.cleanupIssue = nil
         value.mark(value.phase, value.cleanupLabel)
-        history[0] = value
-        guard save() else { history[0] = prior; return }
+        history[index] = value
+        guard save() else { history[index] = prior; return }
         cleanupURL = nil
         report = value
     }
@@ -531,12 +540,9 @@ final class Model: ObservableObject {
 
     func reopen(_ previous: Report) {
         guard !cleaning, !selecting, report?.phase.running != true, report?.phase != .waiting,
-              let index = history.firstIndex(where: { $0.folder == previous.folder }) else { return }
+              let restored = history.first(where: { $0.folder == previous.folder }) else { return }
         if report?.folder != previous.folder { cleanupURL = nil }
-        let restored = history.remove(at: index)
-        history.insert(restored, at: 0)
         report = restored
-        save()
     }
 
     func reset() {
