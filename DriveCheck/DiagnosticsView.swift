@@ -224,50 +224,61 @@ struct DiagnosticsView: View {
             }
         }
         if let map = report.map, report.phase != .writing, report.phase != .waiting {
+            let failures = map.cells.filter { $0.first != nil }.count
+            let mapTint = failures == 0 ? DrivePalette.accent(scheme) : DrivePalette.danger(scheme)
             DisclosureGroup(isExpanded: $expanded) {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 64 : 44), spacing: 4)], spacing: 4) {
-                    ForEach(map.cells.indices, id: \.self) { i in
-                        let cell = map.cells[i]
-                        Button { selected = i } label: {
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(color(cell, size: min(map.span, report.target - i * map.span)))
-                                .frame(minHeight: 44)
-                                .overlay {
-                                    if cell.wrong > 0 || cell.missing > 0 {
-                                        Image(systemName: cell.wrong > 0 ? "xmark" : "questionmark").foregroundStyle(.black)
-                                    } else if cell.checked == min(map.span, report.target - i * map.span) {
-                                        Image(systemName: "checkmark").foregroundStyle(.black)
+                VStack(alignment: .leading, spacing: 8) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 64 : 44), spacing: 4)], spacing: 4) {
+                        ForEach(map.cells.indices, id: \.self) { i in
+                            let cell = map.cells[i]
+                            Button { selected = i } label: {
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(color(cell, size: min(map.span, report.target - i * map.span)))
+                                    .frame(minHeight: 44)
+                                    .overlay {
+                                        if cell.wrong > 0 || cell.missing > 0 {
+                                            Image(systemName: cell.wrong > 0 ? "xmark" : "questionmark").foregroundStyle(.black)
+                                        } else if cell.checked == min(map.span, report.target - i * map.span) {
+                                            Image(systemName: "checkmark").foregroundStyle(.black)
+                                        }
                                     }
+                                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected == i ? Color.primary : .clear, lineWidth: 2))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Область \(i + 1), проверено \(volume(cell.checked)), отличий \(cell.wrong) байт, отсутствует \(cell.missing) байт")
+                            .accessibilityAddTraits(selected == i ? .isSelected : [])
+                        }
+                    }
+                    Text("✓ Совпало   × Ошибка   ? Нет данных").font(.caption)
+                    Text("Серый — не проверено. Выберите область для деталей.").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
+                    let index = selected ?? map.cells.firstIndex(where: { $0.first != nil })
+                    if let i = index, map.cells.indices.contains(i) {
+                        let cell = map.cells[i]
+                        let start = i * map.span
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Область \(i + 1) · \(volume(start)) – \(volume(min(report.target, start + map.span)))").bold()
+                            Text("Прочитано \(cell.checked) Б · отличий \(cell.wrong) Б · отсутствует \(cell.missing) Б")
+                                .foregroundStyle(DrivePalette.detail(scheme))
+                            if let first = cell.first {
+                                Text("Первый сбой · " + report.location(first)).textSelection(.enabled)
+                                if let last = cell.last, last != first {
+                                    Text("Последний · " + report.location(last)).textSelection(.enabled)
                                 }
-                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected == i ? Color.primary : .clear, lineWidth: 2))
+                            } else {
+                                Text(report.location(start))
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Область \(i + 1), проверено \(volume(cell.checked)), отличий \(cell.wrong) байт, отсутствует \(cell.missing) байт")
-                        .accessibilityAddTraits(selected == i ? .isSelected : [])
+                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
                     }
                 }
-                Text("✓ Совпало   × Ошибка   ? Нет данных").font(.caption)
-                Text("Серый — не проверено. Выберите область для деталей.").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
-                let index = selected ?? map.cells.firstIndex(where: { $0.first != nil })
-                if let i = index, map.cells.indices.contains(i) {
-                    let cell = map.cells[i]
-                    let start = i * map.span
-                    Text("Область \(i + 1) · \(volume(start)) – \(volume(min(report.target, start + map.span)))")
-                    Text("Прочитано \(cell.checked) Б · отличий \(cell.wrong) Б · отсутствует \(cell.missing) Б")
-                    if let first = cell.first {
-                        Text("Первый сбой · " + report.location(first)).textSelection(.enabled)
-                        if let last = cell.last, last != first {
-                            Text("Последний · " + report.location(last)).textSelection(.enabled)
-                        }
-                    } else {
-                        Text(report.location(start))
-                    }
-                }
+                .padding(.top, 8)
             } label: {
-                let failures = map.cells.filter { $0.first != nil }.count
                 Text(failures == 0 ? "Карта чтения · \(map.cells.count) областей" : "Карта чтения · проблемных областей: \(failures)")
                     .font(.subheadline.bold())
-            }.font(.footnote)
+                    .multilineTextAlignment(.leading)
+                    .foregroundStyle(mapTint)
+            }.font(.footnote).tint(mapTint)
             .onAppear { expanded = map.cells.contains { $0.first != nil } }
             .onChange(of: report.phase) { _, phase in
                 if phase == .damaged { expanded = true }

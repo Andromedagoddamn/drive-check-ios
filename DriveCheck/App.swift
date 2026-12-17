@@ -250,7 +250,7 @@ struct Dashboard: View {
                             .font(.title.weight(.semibold))
                             .foregroundStyle(accent)
                             .frame(width: 52, height: 52)
-                            .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 14))
+                            .background(accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 16))
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Проверка накопителя").font(.title2.bold()).accessibilityAddTraits(.isHeader)
@@ -483,7 +483,7 @@ struct Dashboard: View {
             Label("Используйте пустой диск без важных данных.", systemImage: "exclamationmark.triangle.fill")
                 .font(.subheadline.bold()).foregroundStyle(DrivePalette.warning(scheme))
                 .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                .background(DrivePalette.warning(scheme).opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+                .background(DrivePalette.warning(scheme).opacity(0.10), in: RoundedRectangle(cornerRadius: 16))
             Label("Проверка может занять несколько часов. Подключите питание и оставьте приложение открытым.", systemImage: "bolt.fill")
                 .font(.subheadline).foregroundStyle(DrivePalette.detail(scheme))
         } else {
