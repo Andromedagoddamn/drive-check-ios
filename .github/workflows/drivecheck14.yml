@@ -1,0 +1,24 @@
+name: DriveCheck 14 unsigned IPA
+on:
+  push:
+    branches: [build/drivecheck-14]
+permissions:
+  contents: read
+jobs:
+  ipa:
+    if: github.event.repository.private == false
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: command -v xcodegen || HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
+      - run: bash scripts/build-ipa.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DriveCheck-14
+          path: build/artifacts/DriveCheck-14.ipa
+          if-no-files-found: error
+          retention-days: 3
+      - run: bash Tests/run.sh
