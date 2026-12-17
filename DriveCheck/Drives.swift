@@ -22,7 +22,14 @@ struct DriveChoice: Identifiable {
         let available = volume(free)
         guard let total, total > 0 else { return "Свободно " + available }
         let size = volume(total)
-        return compact ? available + " / " + size : "Свободно " + available + " из " + size
+        guard compact else { return "Свободно " + available + " из " + size }
+        let gib = 1024 * mib
+        if free >= gib && total >= gib {
+            let f = Double(free) / Double(gib), t = Double(total) / Double(gib)
+            let fmt: (Double) -> String = { $0 >= 10 || $0.truncatingRemainder(dividingBy: 1) < 0.05 ? String(format: "%.0f", $0) : String(format: "%.1f", $0) }
+            return "\(fmt(f)) / \(fmt(t)) ГиБ"
+        }
+        return available + " / " + size
     }
 
     static func scan(_ folders: [URL]) -> [DriveChoice] {
@@ -104,7 +111,7 @@ struct DriveBar: View {
             HStack(spacing: 4) {
                 ViewThatFits(in: .horizontal) {
                     Text(disk.capacityLabel()).fixedSize()
-                    Text(disk.capacityLabel(compact: true)).lineLimit(1).minimumScaleFactor(0.75)
+                    Text(disk.capacityLabel(compact: true)).lineLimit(1).minimumScaleFactor(0.9)
                 }
                 .font(.caption).foregroundStyle(DrivePalette.detail(scheme))
                 .accessibilityLabel(disk.capacityLabel())
@@ -132,7 +139,9 @@ struct DriveBar: View {
             if typeSize.isAccessibilitySize || (model.drives.count > 2 && typeSize >= .xLarge) {
                 VStack(spacing: 6) {
                     if let disk = model.current {
-                        Text(disk.name).font(.headline).lineLimit(2).truncationMode(.middle)
+                        Text(disk.name).font(.subheadline.bold())
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.center)
                         if let index = model.drives.firstIndex(where: { $0.id == disk.id }) {
                             let prefix = model.drives.count > 1 ? "\(index + 1) из \(model.drives.count) · " : ""
                             Text(prefix + disk.capacityLabel())

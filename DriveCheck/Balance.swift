@@ -24,15 +24,15 @@ struct Balance: View {
     }
 
     private func metric(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label).font(.footnote).foregroundStyle(DrivePalette.detail(scheme))
+        VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? 3 : 6) {
+            Text(label).font(typeSize.isAccessibilitySize ? .caption : .footnote).foregroundStyle(DrivePalette.detail(scheme))
             Spacer(minLength: 0)
-            Text(value).font(.title2.bold()).monospacedDigit()
+            Text(value).font(typeSize.isAccessibilitySize ? .headline.bold() : .title2.bold()).monospacedDigit()
                 .contentTransition(reducedMotion ? .identity : .numericText())
                 .animation(reducedMotion ? nil : .easeOut(duration: 0.18), value: value)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .glassPanel(scheme)
+        .glassPanel(scheme, compact: typeSize.isAccessibilitySize)
     }
 
     private var headerLayout: AnyLayout {
@@ -71,7 +71,7 @@ struct Balance: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
+        VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? 10 : 15) {
             diskHeader
             if stalled && !stopping {
                 Label("Нет прогресса более 15 с. Ждём ответа накопителя. Не отключайте диск.", systemImage: "clock")
@@ -94,21 +94,21 @@ struct Balance: View {
                         Spacer()
                         Text(writing ? "Далее · Чтение и сверка" : "Запись завершена").foregroundStyle(DrivePalette.detail(scheme))
                     }
-                }.font(.footnote)
-                VStack(alignment: .leading, spacing: 9) {
+                }.font(typeSize.isAccessibilitySize ? .caption : .footnote)
+                VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? 6 : 9) {
                     Text(report.stageFraction, format: .percent.precision(.fractionLength(1)))
-                        .font(.largeTitle.bold()).monospacedDigit()
+                        .font(typeSize.isAccessibilitySize ? .title.bold() : .largeTitle.bold()).monospacedDigit()
                         .accessibilityLabel(writing ? "Прогресс записи" : "Прогресс чтения")
                         .accessibilityValue(report.stageFraction.formatted(.percent.precision(.fractionLength(1))))
                     ProgressView(value: report.stageFraction).tint(tint).accessibilityHidden(true)
                     Text("\(writing ? "Записано" : "Прочитано") \(volume(report.stageBytes)) из \(volume(report.target))")
-                        .font(.subheadline)
+                        .font(typeSize.isAccessibilitySize ? .footnote : .subheadline)
                     Text((typeSize.isAccessibilitySize ? "Оба этапа: " : "Оба этапа по объёму · ") + report.ioFraction.formatted(.percent.precision(.fractionLength(1))))
-                        .font(.caption).foregroundStyle(DrivePalette.detail(scheme))
+                        .font(typeSize.isAccessibilitySize ? .caption2 : .caption).foregroundStyle(DrivePalette.detail(scheme))
                         .accessibilityLabel("Общий прогресс обоих этапов, \(report.ioFraction.formatted(.percent.precision(.fractionLength(1))))")
                 }
                 let layout = typeSize.isAccessibilitySize
-                    ? AnyLayout(VStackLayout(spacing: 12))
+                    ? AnyLayout(VStackLayout(spacing: 8))
                     : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
                 layout {
                     metric(writing ? "До конца записи" : "До конца чтения",
@@ -118,15 +118,16 @@ struct Balance: View {
                 .fixedSize(horizontal: false, vertical: true)
                 if writing && report.full {
                     if typeSize.isAccessibilitySize {
-                        Text("После записи переподключите диск для сверки.").font(.footnote)
+                        Text("После записи переподключите диск.").font(.caption)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
                         Label("После записи переподключите диск", systemImage: "cable.connector").font(.subheadline)
                     }
                 }
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(report.durationLabel).font(.footnote).foregroundStyle(DrivePalette.detail(scheme))
-                    DiagnosticsView(report: report, compact: true)
+                VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? 8 : 12) {
+                    Text(typeSize.isAccessibilitySize ? "Время: \(report.shortDuration)" : report.durationLabel)
+                        .font(typeSize.isAccessibilitySize ? .caption2 : .footnote).foregroundStyle(DrivePalette.detail(scheme))
+                    DiagnosticsView(report: report, compact: true, stopping: stopping)
                     if let wrong = report.mismatches, wrong > 0 {
                         Text("Несовпавших байт: \(wrong)").foregroundStyle(DrivePalette.warning(scheme))
                     }
@@ -134,10 +135,10 @@ struct Balance: View {
                         Text("Кэш активен. Скорость может быть завышена.").font(.footnote)
                     }
                 }
-                .padding(.top, 6)
+                .padding(.top, typeSize.isAccessibilitySize ? 2 : 6)
             }
         }
-        .padding(15)
+        .padding(typeSize.isAccessibilitySize ? 12 : 15)
         .background(LinearGradient(colors: backdrop, startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 24))
         .overlay(RoundedRectangle(cornerRadius: 24).stroke(scheme == .dark ? .white.opacity(0.10) : .black.opacity(0.06)))
         .animation(reducedMotion ? nil : .easeInOut(duration: 0.2), value: stalled)
@@ -163,8 +164,8 @@ struct Balance: View {
 }
 
 private extension View {
-    func glassPanel(_ scheme: ColorScheme) -> some View {
-        padding(14).background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
+    func glassPanel(_ scheme: ColorScheme, compact: Bool = false) -> some View {
+        padding(compact ? 10 : 14).background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(scheme == .dark ? .white.opacity(0.12) : .black.opacity(0.06)))
     }
 }

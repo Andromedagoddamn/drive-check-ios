@@ -220,10 +220,12 @@ extension Report {
         return try? Date(String(timestamp), strategy: .iso8601)
     }
 
-    var durationLabel: String {
+    var shortDuration: String {
         let seconds = Int((writeTime + readTime).rounded())
-        return String(format: "Время проверки %d:%02d", seconds / 60, seconds % 60)
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
+
+    var durationLabel: String { "Время проверки " + shortDuration }
 
     var verificationLabel: String {
         if cacheUnavailable == true { return "Данные совпали, но кэш не отключён. Чтение с самого носителя не подтверждено." }
