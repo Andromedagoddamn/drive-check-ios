@@ -97,14 +97,14 @@ struct DriveBar: View {
                 Spacer(minLength: 0)
                 if model.drives.count > 1 {
                     Text("\(index + 1)/\(model.drives.count)").monospacedDigit()
-                        .font(.caption2.weight(.medium)).foregroundStyle(.secondary).fixedSize()
+                        .font(.caption2.weight(.medium)).foregroundStyle(DrivePalette.detail(scheme)).fixedSize()
                 }
             }
             ViewThatFits(in: .horizontal) {
                 Text(disk.capacityLabel()).fixedSize()
                 Text(disk.capacityLabel(compact: true)).lineLimit(1).minimumScaleFactor(0.75)
             }
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.caption).foregroundStyle(DrivePalette.detail(scheme))
             .accessibilityLabel(disk.capacityLabel())
             if let total = disk.total, total > 0, disk.free >= 0 {
                 ProgressView(value: Double(max(0, total - disk.free)), total: Double(total))
@@ -126,15 +126,20 @@ struct DriveBar: View {
                     if let disk = model.current {
                         Text(disk.name).font(.headline).lineLimit(2).truncationMode(.middle)
                         if let index = model.drives.firstIndex(where: { $0.id == disk.id }) {
-                            Text("\(index + 1) из \(model.drives.count) · " + disk.capacityLabel())
-                                .font(.subheadline.monospacedDigit()).multilineTextAlignment(.center)
+                            let prefix = model.drives.count > 1 ? "\(index + 1) из \(model.drives.count) · " : ""
+                            Text(prefix + disk.capacityLabel())
+                                .font(.subheadline.monospacedDigit()).foregroundStyle(DrivePalette.detail(scheme))
+                                .multilineTextAlignment(.center)
                         }
                     }
                     if typeSize.isAccessibilitySize {
-                        listButton
+                        if model.drives.count > 1 { listButton }
                         startButton
                     } else {
-                        HStack { listButton; startButton }
+                        HStack {
+                            if model.drives.count > 1 { listButton }
+                            startButton
+                        }
                     }
                 }
             } else {
@@ -151,7 +156,7 @@ struct DriveBar: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Label(item.name, systemImage: item.id == model.currentID ? "checkmark.circle.fill" : "externaldrive")
                                 .font(.headline).fixedSize(horizontal: false, vertical: true)
-                            Text(item.capacityLabel()).foregroundStyle(.secondary)
+                            Text(item.capacityLabel()).foregroundStyle(DrivePalette.detail(scheme))
                             if let folder = item.url { Text(folder.lastPathComponent).font(.footnote) }
                         }.frame(minHeight: 44)
                     }
@@ -190,7 +195,7 @@ struct DriveBar: View {
 
     private var compactBar: some View {
         HStack(spacing: 0) {
-            listButton
+            if model.drives.count > 1 { listButton }
             if model.drives.isEmpty {
                 HStack {
                     if model.searching { ProgressView().controlSize(.small) }

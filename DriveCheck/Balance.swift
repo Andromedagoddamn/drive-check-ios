@@ -26,34 +26,54 @@ struct Balance: View {
     private func metric(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).font(.footnote).foregroundStyle(DrivePalette.detail(scheme))
+            Spacer(minLength: 0)
             Text(value).font(.title2.bold()).monospacedDigit()
-                .contentTransition(.numericText())
+                .contentTransition(reducedMotion ? .identity : .numericText())
                 .animation(reducedMotion ? nil : .easeOut(duration: 0.18), value: value)
         }
-        .frame(maxWidth: .infinity, alignment: .leading).glassPanel()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .glassPanel(scheme)
     }
 
     private var headerLayout: AnyLayout {
         typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout())
     }
 
-    private var diskHeader: some View {
-        headerLayout {
-            if typeSize.isAccessibilitySize {
-                Text(report.driveName ?? "Накопитель").font(.footnote.bold())
-            } else {
-                Label(report.driveName ?? "Накопитель", systemImage: "externaldrive").font(.headline)
-                Spacer()
+    @ViewBuilder private var diskHeader: some View {
+        let driveTitle = report.driveName ?? "Накопитель"
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(driveTitle)
+                    .font(.footnote.bold())
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if let size = report.volumeSize, size > 0 {
+                    Text("Всего \(volume(size))")
+                        .font(.caption)
+                        .foregroundStyle(DrivePalette.detail(scheme))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
             }
-            if let size = report.volumeSize, size > 0 {
-                Text("Всего \(volume(size))").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(driveTitle + (report.volumeSize.flatMap { $0 > 0 ? ", всего \(volume($0))" : nil } ?? ""))
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Label(driveTitle, systemImage: "externaldrive").font(.headline)
+                Spacer(minLength: 8)
+                if let size = report.volumeSize, size > 0 {
+                    Text("Всего \(volume(size))")
+                        .font(.caption)
+                        .foregroundStyle(DrivePalette.detail(scheme))
+                        .fixedSize()
+                }
             }
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
-            if !typeSize.isAccessibilitySize { diskHeader }
+            diskHeader
             if stalled && !stopping {
                 Label("Нет прогресса более 15 с. Ждём ответа накопителя. Не отключайте диск.", systemImage: "clock")
                     .foregroundStyle(DrivePalette.warning(scheme)).font(.footnote)
@@ -71,8 +91,8 @@ struct Balance: View {
             } else {
                 headerLayout {
                     Text(writing ? "1 · Запись" : "2 · Чтение и сверка").bold().foregroundStyle(tint)
-                    if !typeSize.isAccessibilitySize { Spacer() }
                     if !typeSize.isAccessibilitySize {
+                        Spacer()
                         Text(writing ? "Далее · Чтение и сверка" : "Запись завершена").foregroundStyle(DrivePalette.detail(scheme))
                     }
                 }.font(.footnote)
@@ -84,18 +104,22 @@ struct Balance: View {
                     ProgressView(value: report.stageFraction).tint(tint).accessibilityHidden(true)
                     Text("\(writing ? "Записано" : "Прочитано") \(volume(report.stageBytes)) из \(volume(report.target))")
                         .font(.subheadline)
-                    Text("Оба этапа по объёму · \(report.ioFraction.formatted(.percent.precision(.fractionLength(1))))")
+                    Text((typeSize.isAccessibilitySize ? "Оба этапа · " : "Оба этапа по объёму · ") + report.ioFraction.formatted(.percent.precision(.fractionLength(1))))
                         .font(.caption).foregroundStyle(DrivePalette.detail(scheme))
+                        .accessibilityLabel("Общий прогресс обоих этапов, \(report.ioFraction.formatted(.percent.precision(.fractionLength(1))))")
                 }
-                let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 12))
+                    : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
                 layout {
                     metric(writing ? "До конца записи" : "До конца чтения",
                            stalled || stopping ? "—" : report.stageEstimate)
                     metric("Сейчас, МиБ/с", currentSpeed)
                 }
+                .fixedSize(horizontal: false, vertical: true)
                 if writing && report.full {
                     if typeSize.isAccessibilitySize {
-                        Text("После записи — сверка. Ждите команды.").font(.footnote)
+                        Text("После записи — сверка.").font(.footnote)
                     } else {
                         Label("После записи переподключите диск", systemImage: "cable.connector").font(.subheadline)
                     }
@@ -112,10 +136,10 @@ struct Balance: View {
                 }
                 .padding(.top, 6)
             }
-            if typeSize.isAccessibilitySize { diskHeader }
         }
         .padding(15)
         .background(LinearGradient(colors: backdrop, startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 24))
+        .animation(reducedMotion ? nil : .easeInOut(duration: 0.2), value: stalled)
         .onChange(of: report.checkingPrefix ?? report.stageBytes) { _, _ in
             lastProgress = .now
             stalled = false
@@ -138,8 +162,8 @@ struct Balance: View {
 }
 
 private extension View {
-    func glassPanel() -> some View {
+    func glassPanel(_ scheme: ColorScheme) -> some View {
         padding(14).background(.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
-            .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white.opacity(0.12)))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(scheme == .dark ? .white.opacity(0.12) : .black.opacity(0.06)))
     }
 }

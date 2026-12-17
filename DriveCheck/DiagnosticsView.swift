@@ -22,6 +22,13 @@ struct TraceChart: View {
         guard let cursor else { return nil }
         return trace.samples.min { abs($0.time - cursor) < abs($1.time - cursor) }
     }
+    private static func axisTime(_ seconds: Double) -> String {
+        if seconds < 1 { return String(format: "%.1f с", seconds) }
+        let total = Int(seconds.rounded())
+        if total >= 3600 { return "\(total / 3600) ч \((total % 3600) / 60) м" }
+        if total >= 600 { return "\(total / 60) мин" }
+        return "\(total) с"
+    }
 
     var body: some View {
         let samples = trace.samples
@@ -80,9 +87,25 @@ struct TraceChart: View {
                     }
                 }
                 .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: textSize.isAccessibilitySize ? 2 : 4)) { _ in
-                        AxisGridLine()
-                        AxisValueLabel().foregroundStyle(DrivePalette.detail(scheme))
+                    if textSize.isAccessibilitySize {
+                        let end = max(0.1, elapsed)
+                        AxisMarks(values: [0.0, end]) { value in
+                            AxisGridLine()
+                            if let sec = value.as(Double.self) {
+                                let isEnd = sec > 0
+                                AxisValueLabel(anchor: isEnd ? .topTrailing : .topLeading, collisionResolution: .disabled) {
+                                    Text(isEnd ? Self.axisTime(sec) : "0")
+                                        .font(.caption2.monospacedDigit())
+                                        .fixedSize()
+                                        .foregroundStyle(DrivePalette.detail(scheme))
+                                }
+                            }
+                        }
+                    } else {
+                        AxisMarks(values: .automatic(desiredCount: 4)) { _ in
+                            AxisGridLine()
+                            AxisValueLabel().foregroundStyle(DrivePalette.detail(scheme))
+                        }
                     }
                 }
                 .accessibilityElement(children: .ignore)
@@ -98,8 +121,8 @@ struct TraceChart: View {
                 .chartYScale(domain: 0...max(1, (samples.map(\.rate).max() ?? 0) / Double(mib) * 1.1))
                 .frame(height: min(250, plotHeight + (compact ? 0 : 24)))
                 if textSize.isAccessibilitySize {
-                    Text("Время от 0 до " + String(format: "%.0f с", elapsed))
                     Text("Пик " + speed(samples.map(\.rate).max() ?? 0))
+                        .font(.footnote.monospacedDigit()).foregroundStyle(DrivePalette.detail(scheme))
                 } else {
                     Text("Время, с · Скорость, МиБ/с").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
                 }
@@ -107,7 +130,7 @@ struct TraceChart: View {
                     Text(String(format: "%.1f с · ", point.time) + volume(point.bytes) + " · " + speed(point.rate))
                         .monospacedDigit().font(.footnote)
                 } else {
-                    Text("Проведите по графику, чтобы увидеть замер").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
+                    Text("Проведите по графику").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
                 }
                 DisclosureGroup {
                     VStack(alignment: .leading, spacing: 8) {
@@ -148,7 +171,9 @@ struct TraceChart: View {
 struct DiagnosticsView: View {
     let report: Report
     var compact = false
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selected: Int?
     @State private var expanded = false
     @State private var reading = false
@@ -208,7 +233,7 @@ struct DiagnosticsView: View {
                     }
                 }
                 Text("✓ Совпало   × Ошибка   ? Нет данных").font(.caption)
-                Text("Серый — не проверено. Нажмите на область для деталей.").font(.caption).foregroundStyle(.secondary)
+                Text("Серый — не проверено. Выберите область для деталей.").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
                 let index = selected ?? map.cells.firstIndex(where: { $0.first != nil })
                 if let i = index, map.cells.indices.contains(i) {
                     let cell = map.cells[i]
@@ -233,6 +258,7 @@ struct DiagnosticsView: View {
             .onChange(of: report.phase) { _, phase in
                 if phase == .damaged { expanded = true }
             }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: selected)
         }
     }
 
