@@ -17,25 +17,13 @@ struct DriveChoice: Identifiable {
         storage != nil && AVExternalStorageDevice.authorizationStatus != .authorized
     }
 
-    static func compactCapacity(free: Int, total: Int) -> String {
-        let gib = 1024 * mib
-        guard free > 0, total > 0, total >= gib else { return volume(free) + " / " + volume(total) }
-        func format(_ bytes: Int) -> String {
-            let value = Double(bytes) / Double(gib)
-            if value >= 99.5 { return String(format: "%.0f", value) }
-            let rounded = (value * 10).rounded() / 10
-            return rounded == rounded.rounded() ? String(format: "%.0f", rounded) : String(format: "%.1f", rounded)
-        }
-        return format(free) + " / " + format(total) + " ГиБ"
-    }
-
     func capacityLabel(compact: Bool = false) -> String {
         guard free >= 0 else { return "Объём неизвестен" }
         let available = volume(free)
         guard let total, total > 0 else { return "Свободно " + available }
         let size = volume(total)
         guard compact else { return "Свободно " + available + " из " + size }
-        return Self.compactCapacity(free: free, total: total)
+        return compactCapacity(free: free, total: total)
     }
 
     static func scan(_ folders: [URL]) -> [DriveChoice] {
