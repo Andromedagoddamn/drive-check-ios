@@ -93,8 +93,12 @@ func speed(_ bytes: Double) -> String { String(format: "%.1f МиБ/с", bytes /
 
 func compactCapacity(free: Int, total: Int) -> String {
     let gib = 1024 * mib
-    guard free > 0, total > 0, total >= gib else {
-        return String(format: "%.1f МиБ", Double(free) / Double(mib)) + " / " + String(format: "%.1f МиБ", Double(total) / Double(mib))
+    guard free > 0, total > 0 else {
+        return String(format: "%.1f МиБ", Double(free) / Double(mib)) + " / " +
+               String(format: "%.1f МиБ", Double(total) / Double(mib))
+    }
+    guard total >= gib else {
+        return String(format: "%.1f / %.1f МиБ", Double(free) / Double(mib), Double(total) / Double(mib))
     }
     func format(_ bytes: Int) -> String {
         let value = Double(bytes) / Double(gib)
