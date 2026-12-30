@@ -91,6 +91,20 @@ struct Report: Codable {
 }
 func speed(_ bytes: Double) -> String { String(format: "%.1f МиБ/с", bytes / Double(mib)) }
 
+func compactCapacity(free: Int, total: Int) -> String {
+    let gib = 1024 * mib
+    guard free > 0, total > 0, total >= gib else {
+        return String(format: "%.1f МиБ", Double(free) / Double(mib)) + " / " + String(format: "%.1f МиБ", Double(total) / Double(mib))
+    }
+    func format(_ bytes: Int) -> String {
+        let value = Double(bytes) / Double(gib)
+        if value >= 99.5 { return String(format: "%.0f", value) }
+        let rounded = (value * 10).rounded() / 10
+        return rounded == rounded.rounded() ? String(format: "%.0f", rounded) : String(format: "%.1f", rounded)
+    }
+    return format(free) + " / " + format(total) + " ГиБ"
+}
+
 struct DiskError: Error {
     let code: Int32
     init(_ code: Int32 = errno) { self.code = code }
