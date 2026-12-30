@@ -133,7 +133,7 @@ struct TraceChart: View {
                 .frame(height: textSize.isAccessibilitySize ? 170 : min(250, plotHeight + (compact ? 0 : 24)))
                 if textSize.isAccessibilitySize {
                     Text("Пик " + speed(samples.map(\.rate).max() ?? 0))
-                        .font(.caption2.monospacedDigit()).foregroundStyle(DrivePalette.detail(scheme))
+                        .font(.caption.monospacedDigit()).foregroundStyle(DrivePalette.detail(scheme))
                 } else {
                     Text("Время, с · Скорость, МиБ/с").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
                 }
@@ -142,7 +142,7 @@ struct TraceChart: View {
                         .monospacedDigit().font(.footnote.weight(.medium))
                         .padding(.horizontal, 10).padding(.vertical, 6)
                         .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10))
-                } else if !textSize.isAccessibilitySize {
+                } else {
                     Text("Проведите по графику").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
                 }
                 DisclosureGroup {
@@ -196,10 +196,25 @@ struct DiagnosticsView: View {
         if let write = report.trace {
             if compact {
                 let isRead = report.phase == .reading
-                TraceChart(trace: isRead ? (report.readTrace ?? WriteTrace()) : write, reading: isRead,
+                let chart = TraceChart(trace: isRead ? (report.readTrace ?? WriteTrace()) : write, reading: isRead,
                            running: report.phase.running && !stopping, average: isRead ? report.readRate : report.writeRate,
                            elapsed: isRead ? report.readTime : report.writeTime, compact: true)
                     .id(report.phase)
+                if typeSize.isAccessibilitySize {
+                    DisclosureGroup {
+                        chart
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("График скорости").font(.footnote.bold())
+                            if let event = (isRead ? report.readTrace : write)?.latestEvent {
+                                Text(event.ended == nil ? "Скорость снизилась" : "Скорость восстановилась")
+                                    .font(.caption).foregroundStyle(DrivePalette.detail(scheme))
+                            }
+                        }.frame(minHeight: 44)
+                    }.tint(DrivePalette.accent(scheme))
+                } else {
+                    chart
+                }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
                     if let read = report.readTrace, report.phase == .reading || !read.points.isEmpty {
