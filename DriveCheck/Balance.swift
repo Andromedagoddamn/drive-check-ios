@@ -118,10 +118,10 @@ struct Balance: View {
                 .fixedSize(horizontal: false, vertical: true)
                 if writing && report.full {
                     if typeSize.isAccessibilitySize {
-                        Text("После записи переподключите диск.").font(.caption)
+                        Text("Ждите команды извлечь диск.").font(.caption)
                             .fixedSize(horizontal: false, vertical: true)
                     } else {
-                        Label("После записи переподключите диск", systemImage: "cable.connector").font(.subheadline)
+                        Label("Дождитесь команды извлечь диск", systemImage: "cable.connector").font(.subheadline)
                     }
                 }
                 VStack(alignment: .leading, spacing: typeSize.isAccessibilitySize ? 8 : 12) {

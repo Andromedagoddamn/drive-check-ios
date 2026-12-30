@@ -132,7 +132,7 @@ struct TraceChart: View {
                 .chartYScale(domain: 0...max(1, (samples.map(\.rate).max() ?? 0) / Double(mib) * 1.1))
                 .frame(height: textSize.isAccessibilitySize ? 170 : min(250, plotHeight + (compact ? 0 : 24)))
                 if textSize.isAccessibilitySize {
-                    Text("Ось Y: МиБ/с · пик " + speed(samples.map(\.rate).max() ?? 0))
+                    Text("Пик " + speed(samples.map(\.rate).max() ?? 0))
                         .font(.caption2.monospacedDigit()).foregroundStyle(DrivePalette.detail(scheme))
                 } else {
                     Text("Время, с · Скорость, МиБ/с").font(.caption).foregroundStyle(DrivePalette.detail(scheme))
