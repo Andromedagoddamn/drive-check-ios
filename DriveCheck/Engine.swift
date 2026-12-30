@@ -102,9 +102,9 @@ func compactCapacity(free: Int, total: Int) -> String {
     }
     func format(_ bytes: Int) -> String {
         let value = Double(bytes) / Double(gib)
-        if value >= 99.5 { return String(format: "%.0f", value) }
+        if value >= 99.5 { return String(format: "%.0f", value.rounded()) }
         let rounded = (value * 10).rounded() / 10
-        return rounded == rounded.rounded() ? String(format: "%.0f", rounded) : String(format: "%.1f", rounded)
+        return rounded == rounded.rounded() ? String(format: "%.0f", rounded.rounded()) : String(format: "%.1f", rounded)
     }
     return format(free) + " / " + format(total) + " ГиБ"
 }
