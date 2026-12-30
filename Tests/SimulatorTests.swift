@@ -154,11 +154,6 @@ extension SimulatorTests {
     }
 
     @MainActor func testBalanceLayoutEvidence() throws {
-        #if !DRIVECHECK_SNAPSHOTS
-        guard ProcessInfo.processInfo.environment["DRIVECHECK_SNAPSHOTS"] == "1" else {
-            throw XCTSkip("Layout evidence is opt-in")
-        }
-        #endif
         for width: CGFloat in [320, 744] {
             for scheme in [ColorScheme.light, .dark] {
                 for size in [DynamicTypeSize.large, .accessibility5] {
