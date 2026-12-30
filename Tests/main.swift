@@ -227,9 +227,8 @@ precondition(unplugRead.run(pending, root: secondURL, verify: true, singleFile: 
 print("Cache rejection, re-read, identity, extra byte, read disconnect and latest slowdown OK")
 
 let dcim = root.appendingPathComponent("DCIM")
-let gib = 1024 * mib
-precondition(DriveChoice.compactCapacity(free: 10_100 * mib, total: 10_400 * mib) == "10.1 / 10.4 ГиБ")
-precondition(DriveChoice.compactCapacity(free: 9_960 * mib, total: 10_000 * mib) == "10 / 10 ГиБ")
+precondition(compactCapacity(free: 10_100 * mib, total: 10_400 * mib) == "10.1 / 10.4 ГиБ")
+precondition(compactCapacity(free: 9_960 * mib, total: 10_000 * mib) == "10 / 10 ГиБ")
 let images = dcim.appendingPathComponent("100APPLE")
 try fm.createDirectory(at: images, withIntermediateDirectories: true)
 let photo = images.appendingPathComponent("IMG_0010.jpg")
