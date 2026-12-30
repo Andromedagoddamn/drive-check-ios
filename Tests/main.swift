@@ -228,7 +228,7 @@ print("Cache rejection, re-read, identity, extra byte, read disconnect and lates
 
 let dcim = root.appendingPathComponent("DCIM")
 precondition(compactCapacity(free: 10_342 * mib, total: 10_650 * mib) == "10.1 / 10.4 ГиБ")
-precondition(compactCapacity(free: 9_960 * mib, total: 10_000 * mib) == "10 / 10 ГиБ")
+precondition(compactCapacity(free: 9_960 * mib, total: 10_000 * mib) == "9.7 / 9.8 ГиБ")
 precondition(compactCapacity(free: 512 * mib, total: 1024 * mib) == "0.5 / 1.0 ГиБ")
 let images = dcim.appendingPathComponent("100APPLE")
 try fm.createDirectory(at: images, withIntermediateDirectories: true)
